@@ -120,7 +120,7 @@ interface TextBoxLike {
 export function pasteInto(box: TextBoxLike, text: string): string {
   const a = box.selectionStart ?? box.value.length, b = box.selectionEnd ?? a;
   const before = box.value.slice(0, a), after = box.value.slice(b);
-  const lead = /^[[\w«]/.test(text) && before && !/[\s(]$/.test(before) ? ' ' : '';
+  const lead = /^[[\w«]/.test(text) && before && !/[\s(=]$/.test(before) ? ' ' : '';
   box.value = before + lead + text + after;
   const m = /«[^»]*»/.exec(text);
   const start = before.length + lead.length;

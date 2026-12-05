@@ -3,6 +3,7 @@
 
 import { nextName, type VdbFile } from '../../db/vdbFile';
 import type { QueryStore } from '../../query/queryStore';
+import { RelationshipStore } from '../../schema/relationships';
 import type { SchemaStore } from '../../schema/schemaStore';
 import type { VbaWorkspace } from '../../vba/vbaWorkspace';
 import { serializeForm, type FormDef } from '../formModel';
@@ -51,6 +52,8 @@ export class FormDesigns {
       fields: source => designFields(schema, queries, source),
       load: async name => (await vdb.getObject('form', name))?.data ?? null,
       save: (name, json) => vdb.saveObject('form', name, json),
+      relationships: async () => (await new RelationshipStore(vdb, schema).list())
+        .flatMap(r => r.fields.map(f => [r.table, f.field, r.foreignTable, f.foreignField] as [string, string, string, string])),
       formNames: async () => (await vdb.objects('form')).map(o => o.name),
     };
   }

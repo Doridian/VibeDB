@@ -486,6 +486,35 @@ export function guessLinks(
   return { master: pick.map(f => f.name).join(';'), child: pick.map(f => child.fields.find(c => eq(c.name, f.name))!.name).join(';') };
 }
 
+// -- Change To ---------------------------------------------------------------------------------------------------------
+
+/** The types a control can be changed to (the Change To menu): text-like and choice-like families. */
+export function changeToTypes(type: FormControlType): FormControlType[] {
+  const text: FormControlType[] = ['TextBox', 'Label', 'ComboBox', 'ListBox'];
+  const choice: FormControlType[] = ['CheckBox', 'OptionButton', 'ToggleButton'];
+  const fam = text.includes(type) ? text : choice.includes(type) ? choice : [];
+  return fam.filter(t => t !== type);
+}
+
+/** Changes the type of controls in place (same name, place and bound field). */
+export function changeType(def: FormDef, ids: string[], to: FormControlType): void {
+  for (const id of ids) {
+    const c = byId(def, id);
+    if (!c || !changeToTypes(c.type).includes(to)) continue;
+    const wasLabel = c.type === 'Label';
+    c.type = to;
+    if (to === 'Label') {
+      const src = c.props['ControlSource'];
+      c.props['Caption'] = typeof src === 'string' && src ? src.replace(/^=/, '') : c.name;
+      delete c.props['ControlSource'];
+    } else if (wasLabel) {
+      c.props['ControlSource'] = '';
+    }
+    if (to === 'ToggleButton' && c.width < 500) { c.width = DEFAULT_SIZE.CommandButton.width; c.height = DEFAULT_SIZE.CommandButton.height; }
+    if ((to === 'CheckBox' || to === 'OptionButton') && c.width > 500) { c.width = DEFAULT_SIZE[to].width; c.height = DEFAULT_SIZE[to].height; }
+  }
+}
+
 // -- undo ------------------------------------------------------------------------------------------------------------
 
 /** Undo for the designer: snapshots of the whole form before each change (forms are small). */
