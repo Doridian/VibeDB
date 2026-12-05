@@ -22,6 +22,10 @@ export interface FormShellHost {
   formView(): ((name: string) => unknown) | null;
   /** The Database Window should re-read its form list. */
   formsChanged(): void;
+  /** The Query Builder (Query Design on `sql`): the SQL the user applied when it closed, or null. */
+  queryBuilder(sql: string): Promise<string | null>;
+  /** Opens a saved query in Query Design. */
+  openQuery(name: string): void;
   showError(e: unknown): void;
 }
 
@@ -75,6 +79,8 @@ export class FormDesigns {
           if (n) void Promise.resolve(fv(n)).catch(e => this.host.showError(e));
           return true;
         },
+        queryBuilder: sql => this.host.queryBuilder(sql),
+        openQuery: n => this.host.openQuery(n),
         onSaved: () => this.host.formsChanged(),
         onError: e => this.host.showError(e),
       });
@@ -151,6 +157,16 @@ export class FormDesigns {
   /** A code window saved a form module. */
   codeChanged(formName: string, code: string): void {
     this.find(formName)?.codeChanged(code);
+  }
+
+  /** Closing the database: every form design with unsaved changes asks Yes/No/Cancel; false when cancelled. */
+  async confirmClose(): Promise<boolean> {
+    for (const d of [...this.open]) {
+      if (!d.dirty) continue;
+      d.win.activate();
+      if (!(await d.confirmClose())) return false;
+    }
+    return true;
   }
 
   closeAll(): void {

@@ -347,6 +347,145 @@ export function pasteControls(def: FormDef, clip: ControlClip, kind: SectionKind
   return out;
 }
 
+// -- tab control pages -------------------------------------------------------------------------------------------------
+
+/** The strip of tabs at the top of a Tab Control, in twips (a click below it is on the page). */
+export const TAB_STRIP = 330;
+
+/** The pages of a Tab Control in PageIndex order. */
+export function tabPages(def: FormDef, tabId: string): FormControl[] {
+  return def.controls.filter(p => p.type === 'Page' && p.parentId === tabId)
+    .sort((a, b) => Number(a.props['PageIndex'] ?? 0) - Number(b.props['PageIndex'] ?? 0));
+}
+
+/** The page shown by `tab`: the one in `active` if it still exists, else the first. */
+export function shownPage(def: FormDef, tabId: string, active: ReadonlyMap<string, string>): FormControl | undefined {
+  const pages = tabPages(def, tabId);
+  return pages.find(p => p.id === active.get(tabId)) ?? pages[0];
+}
+
+/** Ids of the controls on pages that are not shown (they are not drawn, and cannot be hit). */
+export function hiddenByPages(def: FormDef, active: ReadonlyMap<string, string>): Set<string> {
+  const hidden = new Set<string>();
+  const add = (id: string) => { hidden.add(id); for (const c of def.controls) if (c.parentId === id) add(c.id); };
+  for (const t of def.controls) {
+    if (t.type !== 'TabControl') continue;
+    const shown = shownPage(def, t.id, active);
+    for (const p of tabPages(def, t.id)) if (p !== shown) add(p.id);
+  }
+  return hidden;
+}
+
+/** The page of the topmost Tab Control under the point (below the tab strip), or null. */
+export function pageAt(def: FormDef, kind: SectionKind, x: number, y: number, active: ReadonlyMap<string, string>, skip: ReadonlySet<string> = new Set()): FormControl | null {
+  const hidden = hiddenByPages(def, active);
+  for (let i = def.controls.length - 1; i >= 0; i--) {
+    const t = def.controls[i];
+    if (t.type !== 'TabControl' || t.section !== kind || skip.has(t.id) || hidden.has(t.id)) continue;
+    if (x > t.left && x < t.left + t.width && y > t.top + TAB_STRIP && y < t.top + t.height) return shownPage(def, t.id, active) ?? null;
+  }
+  return null;
+}
+
+/**
+ * Makes the (top-level, free-standing) controls children of the page under their centre, or of no page when there is
+ * none; a control's attached label follows it. Option group members, pages and tab controls over themselves are left.
+ */
+export function assignPages(def: FormDef, ids: string[], active: ReadonlyMap<string, string>): void {
+  const set = new Set(ids);
+  for (const id of ids) {
+    const c = byId(def, id);
+    if (!c || c.type === 'Page' || c.attachedTo) continue;
+    const parent = c.parentId ? byId(def, c.parentId) : null;
+    if (parent && parent.type !== 'Page') continue;
+    if (c.parentId && set.has(c.parentId)) continue;
+    // a tab control (and what it holds) is never put onto its own pages
+    const skip = new Set<string>(moveSet(def, [c.id]));
+    const page = pageAt(def, c.section, c.left + c.width / 2, c.top + c.height / 2, active, skip);
+    c.parentId = page ? page.id : null;
+    const l = labelOf(def, c.id);
+    if (l) l.parentId = c.parentId;
+  }
+}
+
+/** Insert Page: a new page at the end (or after `after`); returns it. */
+export function insertPage(def: FormDef, tabId: string): FormControl {
+  const tab = byId(def, tabId)!;
+  const pages = tabPages(def, tabId);
+  const name = nextControlName(def, 'Page');
+  const page: FormControl = {
+    id: newId(def), name, type: 'Page', section: tab.section, parentId: tabId,
+    left: tab.left + 60, top: tab.top + TAB_STRIP, width: Math.max(0, tab.width - 120), height: Math.max(0, tab.height - TAB_STRIP - 60),
+    props: { Caption: name, PageIndex: pages.length },
+  };
+  def.controls.push(page);
+  return page;
+}
+
+/** Delete Page: the page and the controls on it go; the others are renumbered. */
+export function deletePage(def: FormDef, pageId: string): void {
+  const page = byId(def, pageId);
+  if (!page || page.type !== 'Page' || !page.parentId) return;
+  const tabId = page.parentId;
+  deleteControls(def, [pageId]);
+  tabPages(def, tabId).forEach((p, i) => { p.props['PageIndex'] = i; });
+}
+
+/** Page Order: `order` lists the page ids first to last. */
+export function setPageOrder(def: FormDef, tabId: string, order: string[]): void {
+  const pages = tabPages(def, tabId);
+  const sorted = [...order.filter(id => pages.some(p => p.id === id)), ...pages.filter(p => !order.includes(p.id)).map(p => p.id)];
+  sorted.forEach((id, i) => { byId(def, id)!.props['PageIndex'] = i; });
+}
+
+// -- tab order ---------------------------------------------------------------------------------------------------------
+
+/** Types the Tab key visits (and that have a TabIndex). */
+export const TABBABLE: ReadonlySet<FormControlType> = new Set<FormControlType>(
+  ['TextBox', 'ComboBox', 'ListBox', 'CheckBox', 'OptionButton', 'ToggleButton', 'OptionGroup', 'CommandButton', 'Subform', 'TabControl']);
+
+/** The controls of a section in tab order: top-level (not in a group or on a page), by TabIndex, then creation order. */
+export function tabOrderList(def: FormDef, kind: SectionKind): FormControl[] {
+  const list = def.controls.filter(c => c.section === kind && !c.parentId && TABBABLE.has(c.type));
+  return list.map((c, i) => ({ c, i })).sort((a, b) => {
+    const ta = a.c.props['TabIndex'], tb = b.c.props['TabIndex'];
+    const na = typeof ta === 'number' ? ta : Infinity, nb = typeof tb === 'number' ? tb : Infinity;
+    return na - nb || a.i - b.i;
+  }).map(x => x.c);
+}
+
+/** Auto Order: top to bottom, left to right (controls on the same row, within half a grid step, by left). */
+export function autoTabOrder(def: FormDef, kind: SectionKind): string[] {
+  return [...tabOrderList(def, kind)].sort((a, b) => (Math.abs(a.top - b.top) < GRID ? a.left - b.left : a.top - b.top)).map(c => c.id);
+}
+
+/** Writes TabIndex 0, 1, 2 ... in the order of `ids` (the controls of one section). */
+export function setTabOrder(def: FormDef, ids: string[]): void {
+  ids.forEach((id, i) => { const c = byId(def, id); if (c) c.props['TabIndex'] = i; });
+}
+
+// -- subforms ----------------------------------------------------------------------------------------------------------
+
+/**
+ * Guesses LinkMasterFields / LinkChildFields for a subform: the relationships between the form's record source and the
+ * child's, else same-named key fields, else same-named fields of the same type when the master's is a primary key.
+ * `rels` are [parentTable, parentField, childTable, childField].
+ */
+export function guessLinks(
+  master: { source: string; fields: DesignField[] }, child: { source: string; fields: DesignField[] },
+  rels: [string, string, string, string][] = [],
+): { master: string; child: string } {
+  const eq = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+  const hit = rels.filter(r => (eq(r[0], master.source) && eq(r[2], child.source)));
+  if (hit.length) return { master: hit.map(r => r[1]).join(';'), child: hit.map(r => r[3]).join(';') };
+  const flipped = rels.filter(r => (eq(r[2], master.source) && eq(r[0], child.source)));
+  if (flipped.length) return { master: flipped.map(r => r[3]).join(';'), child: flipped.map(r => r[1]).join(';') };
+  const same = master.fields.filter(m => child.fields.some(f => eq(f.name, m.name)));
+  const keys = same.filter(m => m.type === 'autonumber' || /(^|\W)id$/i.test(m.name));
+  const pick = keys.length ? keys : same.slice(0, 1);
+  return { master: pick.map(f => f.name).join(';'), child: pick.map(f => child.fields.find(c => eq(c.name, f.name))!.name).join(';') };
+}
+
 // -- undo ------------------------------------------------------------------------------------------------------------
 
 /** Undo for the designer: snapshots of the whole form before each change (forms are small). */

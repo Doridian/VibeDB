@@ -6,6 +6,8 @@ import type { FontValue } from '@vb/model/types';
 import { createMdiWindow, type MdiWindow } from '@vb/ui98/mdiWindow';
 import { h } from '@vb/ui98/dom';
 import { inputBox98, messageBox98, vbCancel, vbNo, vbYes } from '@vb/ui98/dialogs';
+import { showColorDialog } from '@vb/ide/propertyEditors';
+import { expressionBuilder, type ExpressionContext } from '../../shell/expressionBuilder';
 import { popupMenu, type PopupItem } from '@vb/ui98/popup';
 import { nextName, validObjectName } from '../../db/vdbFile';
 import type { QuerySource } from '../../query/queryTypes';
@@ -23,7 +25,7 @@ import {
 import { EVENT_SIGNATURES, SECTION_OBJECT, eventProcName } from './eventProcs';
 import { FD_ICONS } from './formIcons';
 import { FieldList, PropertySheet, Toolbox } from './palettes';
-import { writeProp, type PropDef, type Target } from './propertyDefs';
+import { builderOf, parseColor, readProp, writeProp, type PropDef, type Target } from './propertyDefs';
 import './formDesign.css';
 
 const APP = 'VibeDB';
@@ -66,6 +68,10 @@ export interface FormDesignOptions {
   code?: FormCodeLink;
   /** Form View: true when the shell could open it (after a save). */
   formView?(name: string): boolean;
+  /** The Query Builder behind RecordSource / RowSource: Query Design on `sql`; the SQL applied, or null. */
+  queryBuilder?(sql: string): Promise<string | null>;
+  /** Opens a saved query in Query Design. */
+  openQuery?(name: string): void;
   onSaved(name: string): void;
   onError(e: unknown): void;
 }
@@ -76,6 +82,8 @@ export interface FormDesign {
   readonly dirty: boolean;
   readonly def: FormDef;
   save(): Promise<boolean>;
+  /** Asks to save unsaved changes (Yes saves, No discards); false when the user cancelled or saving failed. */
+  confirmClose(): Promise<boolean>;
   /** The module was saved from a code window: the designer keeps that text. */
   codeChanged(code: string): void;
   /** The form was renamed in the Database Window. */
@@ -160,6 +168,7 @@ class FormDesignView implements FormDesign {
       fieldNames: () => this.fields.map(f => f.name),
       write: (d, t) => this.writeProp(d, t),
       build: d => this.fire(this.buildEvent(d)),
+      buildProp: d => this.fire(this.buildProp(d)),
       refuse: m => messageBox98(this.doc, { prompt: m, title: APP, buttons: 48 }).then(() => undefined),
     });
     this.toolbox.show(true);
@@ -798,6 +807,53 @@ class FormDesignView implements FormDesign {
     this.o.code.open(this.name!, this.def.code, { name: eventProcName(object, d.name), params: EVENT_SIGNATURES[d.name].params });
   }
 
+  /** The `...` of an expression, record source or colour property. */
+  async buildProp(d: PropDef): Promise<void> {
+    const kind = builderOf(d);
+    const t = this.target();
+    if (!kind || (t.kind === 'controls' && !t.ids.length)) return;
+    const cur = readProp(this.def, t, d);
+    let next: string | null = null;
+    if (kind === 'color') {
+      const c = await showColorDialog(this.doc, parseColor(cur) ?? 0);
+      if (c !== null) next = String(c);
+    } else if (kind === 'expression') {
+      const r = await expressionBuilder(this.doc, { initial: cur || (d.name === 'ControlSource' ? '=' : ''), context: this.expressionContext() });
+      if (r !== null) next = r === '=' ? '' : r;
+    } else {
+      next = await this.queryBuild(cur);
+    }
+    if (next === null) return;
+    const problem = await this.writeProp(d, next);
+    if (problem) await messageBox98(this.doc, { prompt: problem, title: APP, buttons: 48 });
+    this.sheet.refresh(true);
+  }
+
+  expressionContext(): ExpressionContext {
+    return {
+      form: { name: this.name ?? this.o.defaultName ?? 'Form1', controls: this.def.controls.filter(c => !['Page', 'Line', 'PageBreak'].includes(c.type)).map(c => c.name) },
+      sources: () => this.loadSources(),
+      fields: async n => (await this.o.api.fields(n)).map(f => f.name),
+    };
+  }
+
+  /** The Query Builder over the record/row source text `cur`; the SQL to store, or null (cancelled, or nothing to store). */
+  private async queryBuild(cur: string): Promise<string | null> {
+    if (!this.o.queryBuilder) return null;
+    const text = cur.trim();
+    let sql = text;
+    if (text && !/^\s*select\b/i.test(text)) {
+      const src = (await this.loadSources()).find(s => s.name.toLowerCase() === text.toLowerCase());
+      if (src?.kind === 'query' && this.o.openQuery) {
+        const a = await messageBox98(this.doc, { prompt: `'${src.name}' is a saved query. Do you want to open it in Query Design?\n\nYes: edit the saved query. No: build a new SQL statement based on it.`, title: APP, buttons: 3 + 32 });
+        if (a === vbCancel) return null;
+        if (a === vbYes) { this.o.openQuery(src.name); return null; }
+      }
+      sql = `SELECT [${src?.name ?? text}].* FROM [${src?.name ?? text}];`;
+    }
+    return this.o.queryBuilder(sql);
+  }
+
   codeChanged(code: string): void { this.def.code = code; if (code.trim()) this.def.props.HasModule = true; }
 
   renamed(name: string): void { this.name = name; this.syncTitle(); }
@@ -991,13 +1047,17 @@ class FormDesignView implements FormDesign {
     for (const p of [this.toolbox, this.fieldList, this.sheet]) p.dispose();
   }
 
-  private async askSaveThenClose(): Promise<void> {
+  async confirmClose(): Promise<boolean> {
+    if (!this.dirty) return true;
     const a = await messageBox98(this.doc, {
       prompt: `Do you want to save changes to the design of form '${this.name ?? this.o.defaultName ?? 'Form1'}'?`, title: APP, buttons: 3 + 48,
     });
-    if (a === vbCancel) return;
-    if (a === vbYes && !(await this.save())) return;
-    if (a !== vbYes && a !== vbNo) return;
+    if (a === vbYes) return this.save();
+    return a === vbNo;
+  }
+
+  private async askSaveThenClose(): Promise<void> {
+    if (!(await this.confirmClose())) return;
     this.closing = true;
     this.win.close();
   }

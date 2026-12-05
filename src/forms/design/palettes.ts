@@ -6,7 +6,8 @@ import { createTitleBar, h } from '@vb/ui98/dom';
 import { EVENT_PROCEDURE, type FormDef } from '../formModel';
 import type { DesignField } from './designOps';
 import { TOOLS, type Tool } from './formIcons';
-import { TABS, onTab, propDefs, readProp, type PropDef, type PropTab, type Target } from './propertyDefs';
+import { cssColor } from './controlView';
+import { TABS, builderOf, onTab, parseColor, propDefs, readProp, type PropDef, type PropTab, type Target } from './propertyDefs';
 
 const PALETTE_Z = 60000;
 
@@ -193,6 +194,8 @@ export interface SheetHooks {
   write(d: PropDef, text: string): Promise<string | null>;
   /** The ... button of an event property. */
   build(d: PropDef): void;
+  /** The ... button of an expression, record source or colour property: the builder or dialog (writes the value itself). */
+  buildProp(d: PropDef): void;
   refuse(message: string): Promise<void>;
 }
 
@@ -291,6 +294,18 @@ export class PropertySheet extends Palette {
       const b = h('button', { type: 'button', class: 'fd-prop-build', title: 'Build', 'aria-label': `Build ${d.label}` }, '...');
       b.addEventListener('click', () => this.hooks.build(d));
       cells[1].append(b);
+    } else if (builderOf(d)) {
+      const b = h('button', { type: 'button', class: 'fd-prop-build', title: 'Build', 'aria-label': `Build ${d.label}` }, '...');
+      b.addEventListener('click', () => this.hooks.buildProp(d));
+      cells[1].append(b);
+    }
+    if (d.kind === 'color') {
+      // a swatch of the colour before the number, as the classic tool shows
+      const sw = h('span', { class: 'fd-prop-swatch' });
+      cells[1].classList.add('fd-prop-color');
+      cells[1].prepend(sw);
+      const base = set;
+      set = t => { base(t); const n = parseColor(t); sw.style.background = n === null ? 'transparent' : cssColor(n, '#c0c0c0'); };
     }
     h('div', { class: 'fd-prop', dataset: { prop: d.name } }, ...cells);
     return { def: d, set, input };

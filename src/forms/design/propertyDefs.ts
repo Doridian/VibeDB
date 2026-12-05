@@ -27,6 +27,17 @@ export interface PropDef {
   kind: PropKind;
   /** enum: stored value → shown label. */
   items?: [string, string][];
+  /** A `...` button opens the Expression Builder on this (text) property. */
+  expression?: boolean;
+}
+
+/** What the `...` button of a property opens: the Expression Builder, the Query Builder, the colour dialog; null: none
+ *  (event properties have their own Build). */
+export function builderOf(d: PropDef): 'expression' | 'query' | 'color' | null {
+  if (d.kind === 'color') return 'color';
+  if (d.kind === 'recordSource') return 'query';
+  if (d.kind === 'controlSource' || d.expression) return 'expression';
+  return null;
 }
 
 /** What the property sheet shows: the form, one section, or the selected controls. */
@@ -115,8 +126,8 @@ const CONTROL_PROPS: [PropDef, FormControlType[] | '*'][] = [
   [p('LimitToList', 'data', 'bool'), ['ComboBox']],
   [p('AutoExpand', 'data', 'bool'), ['ComboBox']],
   [p('OptionValue', 'data', 'int'), ['CheckBox', 'OptionButton', 'ToggleButton']],
-  [p('DefaultValue', 'data', 'text'), ['TextBox', 'ComboBox', 'ListBox', 'CheckBox', 'OptionButton', 'ToggleButton', 'OptionGroup']],
-  [p('ValidationRule', 'data', 'text'), ['TextBox', 'ComboBox', 'ListBox', 'OptionGroup']],
+  [{ ...p('DefaultValue', 'data', 'text'), expression: true }, ['TextBox', 'ComboBox', 'ListBox', 'CheckBox', 'OptionButton', 'ToggleButton', 'OptionGroup']],
+  [{ ...p('ValidationRule', 'data', 'text'), expression: true }, ['TextBox', 'ComboBox', 'ListBox', 'OptionGroup']],
   [p('ValidationText', 'data', 'text'), ['TextBox', 'ComboBox', 'ListBox', 'OptionGroup']],
   [p('TripleState', 'data', 'bool'), ['CheckBox', 'OptionButton', 'ToggleButton']],
   [p('Enabled', 'data', 'bool'), ['TextBox', 'ComboBox', 'ListBox', 'CheckBox', 'OptionButton', 'ToggleButton', 'OptionGroup', 'CommandButton', 'Subform', 'TabControl', 'Page']],

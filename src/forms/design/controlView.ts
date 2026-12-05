@@ -60,7 +60,7 @@ function sourceText(c: FormControl): string {
 }
 
 /** The inside of a control (the caller positions it and adds selection handles). */
-export function controlBody(c: FormControl, def: FormDef): HTMLElement {
+export function controlBody(c: FormControl, def: FormDef, activePage?: string | null): HTMLElement {
   const body = h('div', { class: `fd-cb fd-cb-${c.type}` });
   const back = (fallback: string) => {
     if (String(prop(c, 'BackStyle') ?? 'normal') === 'transparent') return;
@@ -143,7 +143,8 @@ export function controlBody(c: FormControl, def: FormDef): HTMLElement {
       applyFont(body, c);
       const pages = def.controls.filter(p => p.parentId === c.id && p.type === 'Page')
         .sort((a, b) => Number(prop(a, 'PageIndex') ?? 0) - Number(prop(b, 'PageIndex') ?? 0));
-      const strip = h('div', { class: 'fd-tabs-strip' }, ...pages.map((p, i) => h('span', { class: `fd-tab${i === 0 ? ' fd-tab-on' : ''}` }, String(prop(p, 'Caption') || p.name))));
+      const shown = pages.find(p => p.id === activePage) ?? pages[0];
+      const strip = h('div', { class: 'fd-tabs-strip' }, ...pages.map(p => h('span', { class: `fd-tab${p === shown ? ' fd-tab-on' : ''}`, dataset: { page: p.id } }, String(prop(p, 'Caption') || p.name))));
       body.append(strip, h('div', { class: 'fd-tabs-panel' }));
       break;
     }

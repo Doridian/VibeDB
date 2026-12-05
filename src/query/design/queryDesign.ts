@@ -32,6 +32,11 @@ export interface QueryDesignOptions {
   run(sql: string, name: string | null): Promise<void>;
   onSaved(name: string): void;
   onError(e: unknown): void;
+  /**
+   * Query Builder mode (the `...` of a RecordSource or RowSource property): the window edits `sql` instead of a saved
+   * query; Save and the close prompt hand the SQL back through `apply` and nothing is stored as a query.
+   */
+  builder?: { sql: string; apply(sql: string): void };
 }
 
 export interface QueryDesign {
@@ -148,7 +153,8 @@ class QueryDesignView implements QueryDesign {
   async load(): Promise<void> {
     this.sources = await this.o.api.sources();
     for (let n = 1; this.sources.some(s => same(s.name, `Query${n}`)); n++) this.defaultName = `Query${n + 1}`;
-    const saved = this.name ? await this.o.api.get(this.name) : null;
+    const b = this.o.builder;
+    const saved = b?.sql.trim() ? { name: '', sql: b.sql, design: undefined } : this.name ? await this.o.api.get(this.name) : null;
     if (this.name && !saved) throw new Error(`The query '${this.name}' does not exist.`);
     const design = !saved ? null : isDesign(saved.design) ? saved.design : sqlToDesign(saved.sql);
     if (saved && !design) {
@@ -209,7 +215,7 @@ class QueryDesignView implements QueryDesign {
   }
 
   private syncTitle(): void {
-    this.win.setTitle(`${this.name ?? this.defaultName} : ${KIND_LABEL[this.kindNow()]}`);
+    this.win.setTitle(this.o.builder ? 'Query Builder' : `${this.name ?? this.defaultName} : ${KIND_LABEL[this.kindNow()]}`);
   }
 
   private kindNow(): DesignKind | 'union' {
@@ -382,6 +388,13 @@ class QueryDesignView implements QueryDesign {
       await messageBox98(this.doc, { prompt: 'The query is not complete: it needs at least one field.', title: APP, buttons: 48 });
       return false;
     }
+    if (this.o.builder) {
+      this.o.builder.apply(sql);
+      this.model.markSaved();
+      this.sqlChanged = false;
+      this.syncChrome();
+      return true;
+    }
     const name = this.name ?? (await this.askName());
     if (!name) return false;
     const problem = await this.o.api.check(sql);
@@ -421,7 +434,10 @@ class QueryDesignView implements QueryDesign {
 
   private async askSaveThenClose(): Promise<void> {
     const a = await messageBox98(this.doc, {
-      prompt: `Do you want to save changes to the design of query '${this.name ?? this.defaultName}'?`, title: APP, buttons: 3 + 32,
+      prompt: this.o.builder
+        ? 'Do you want to save the changes made to the SQL statement and update the property?'
+        : `Do you want to save changes to the design of query '${this.name ?? this.defaultName}'?`,
+      title: APP, buttons: 3 + 32,
     });
     if (a === vbCancel) return;
     if (a === vbYes && !(await this.save())) return;

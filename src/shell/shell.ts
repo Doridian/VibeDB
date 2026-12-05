@@ -89,6 +89,8 @@ export class Shell {
       offset: () => this.tableWindows.size + this.designWindows.size + this.queryDesigns.size + this.forms.windows.length,
       formView: () => this.formViewHook(),
       formsChanged: () => this.showDatabaseWindowCategory('form'),
+      queryBuilder: sql => this.queryBuilder(sql),
+      openQuery: name => void this.openQueryDesign(name),
       showError: e => void this.showError(e),
     });
     this.immediate = createImmediateWindow(this.layout.immediateHost, () => this.workspace.currentSession, () => this.workspace.ide.project,
@@ -214,7 +216,7 @@ export class Shell {
     const picked = await this.backend.showSaveDialog(VDB_FILTER, 'Save Sample Database', '', 'Vibe Traders.vdb');
     if (!picked) return;
     const path = /\.vdb$/i.test(picked) ? picked : `${picked}.vdb`;
-    await this.closeDatabase();
+    if (!(await this.closeDatabase())) return;
     const prevStatus = this.status?.textContent ?? 'Ready';
     if (this.status) this.status.textContent = 'Building the Vibe Traders sample database...';
     this.doc.body.style.cursor = 'wait';
@@ -242,7 +244,7 @@ export class Shell {
   }
 
   async openPath(path: string): Promise<void> {
-    await this.closeDatabase();
+    if (!(await this.closeDatabase())) return;
     let vdb: VdbFile;
     try {
       vdb = await VdbFile.open(this.vdbApi, path);
@@ -271,8 +273,10 @@ export class Shell {
     this.refreshUi();
   }
 
-  async closeDatabase(): Promise<void> {
-    if (!this.vdb) return;
+  /** Closes the database and its windows; false when the user cancelled (a form design with unsaved changes asked). */
+  async closeDatabase(): Promise<boolean> {
+    if (!this.vdb) return true;
+    if (!(await this.forms.confirmClose())) return false;
     const vdb = this.vdb;
     await this.workspace.unload();
     for (const d of this.tableWindows.values()) d.win.close();
@@ -292,6 +296,7 @@ export class Shell {
     this.queries = null;
     await vdb.close().catch(() => {});
     this.refreshUi();
+    return true;
   }
 
   private showDatabaseWindow(): void {
@@ -299,7 +304,7 @@ export class Shell {
   }
 
   private async exit(): Promise<void> {
-    await this.closeDatabase();
+    if (!(await this.closeDatabase())) return;
     await this.backend.quitApp();
   }
 
@@ -396,6 +401,34 @@ export class Shell {
     } catch (e) {
       await this.showError(e);
     }
+  }
+
+  /** The Query Builder behind a RecordSource / RowSource property: Query Design on `sql`; resolves with the SQL the user
+   *  applied when the window closes, or null. */
+  private queryBuilder(sql: string): Promise<string | null> {
+    if (!this.vdb || !this.schema || !this.queries) return Promise.resolve(null);
+    const rels = new RelationshipStore(this.vdb, this.schema);
+    return new Promise<string | null>(resolve => {
+      let applied: string | null = null;
+      const entry = { name: '', design: null as unknown as QueryDesign };
+      openQueryDesign({
+        mdiHost: this.layout.mdiHost, api: this.queries!, relationships: () => rels.list(), name: null,
+        offset: this.tableWindows.size + this.designWindows.size + this.queryDesigns.size,
+        run: (q, n) => this.runSql(q, n ?? 'Query1'),
+        onSaved: () => {},
+        onError: e => void this.showError(e),
+        builder: { sql, apply: q => { applied = q; } },
+      }).then(design => {
+        entry.design = design;
+        this.queryDesigns.add(entry);
+        const prev = design.win.onClose;
+        design.win.onClose = () => {
+          const ok = prev ? prev() : true;
+          if (ok !== false) { this.queryDesigns.delete(entry); resolve(applied); }
+          return ok;
+        };
+      }, e => { void this.showError(e); resolve(null); });
+    });
   }
 
   /** Opens a saved query: its datasheet, or for an action query its confirmations. */

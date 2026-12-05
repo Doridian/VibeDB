@@ -143,11 +143,38 @@ export class DatabaseWindow {
       const row = this.row(ICONS[this.category], name, 'dbw-item');
       row.dataset.name = name;
       row.classList.toggle('selected', name === this.selected);
-      row.addEventListener('mousedown', () => this.select(name));
+      row.addEventListener('mousedown', e => { this.select(name); this.dragObject(e, this.category, name); });
       row.addEventListener('dblclick', () => this.actions.open(this.category, name));
       this.list.append(row);
     }
     this.syncTools();
+  }
+
+  /**
+   * Dragging an object out of the window: a ghost follows the pointer and, on release, a bubbling `vdb-drop` event
+   * ({ category, name }) goes to the element under it (Form Design takes a form dropped on a section as a subform).
+   */
+  private dragObject(e: MouseEvent, category: Category, name: string): void {
+    if (e.button !== 0) return;
+    const doc = this.win.el.ownerDocument;
+    const sx = e.clientX, sy = e.clientY;
+    let ghost: HTMLElement | null = null;
+    const move = (ev: MouseEvent) => {
+      if (!ghost && Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) < 5) return;
+      if (!ghost) { ghost = h('div', { class: 'fd-drag-ghost' }, name); doc.body.append(ghost); }
+      ghost.style.left = `${ev.clientX + 8}px`;
+      ghost.style.top = `${ev.clientY + 8}px`;
+    };
+    const up = (ev: MouseEvent) => {
+      doc.removeEventListener('mousemove', move, true);
+      doc.removeEventListener('mouseup', up, true);
+      if (!ghost) return;
+      ghost.remove();
+      const target = doc.elementFromPoint?.(ev.clientX, ev.clientY);
+      target?.dispatchEvent(new CustomEvent('vdb-drop', { bubbles: true, detail: { category, name, clientX: ev.clientX, clientY: ev.clientY } }));
+    };
+    doc.addEventListener('mousemove', move, true);
+    doc.addEventListener('mouseup', up, true);
   }
 
   private row(icon: string, text: string, cls: string): HTMLElement {

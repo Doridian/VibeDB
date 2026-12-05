@@ -148,3 +148,6 @@ input[type=text].fd-inline { position: absolute; inset: 0; width: 100%; height: 
 .fw-row .cb98 { flex: 1; }
 .fw-title { flex: 1; }
 .fw-step { min-height: 200px; display: flex; flex-direction: column; gap: 6px; }
+
+.fd-prop-swatch { flex: none; width: 12px; height: 12px; margin: 2px 2px 0 3px; border: 1px solid #000; box-sizing: border-box; }
+.fd-prop-color .fd-prop-input { flex: 1; min-width: 0; }
