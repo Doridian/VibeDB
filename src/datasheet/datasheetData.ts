@@ -502,7 +502,12 @@ export class DatasheetData {
     }
     if (number === 3317) {
       if (/foreign key/i.test(message)) return 'You cannot add or change a record because a related record is required in another table.';
+      if (/CHECK constraint failed:\s*vdbt\.rule/i.test(message)) {
+        return this.def.validationText?.trim() || `One or more values are prohibited by the validation rule '${this.def.validationRule ?? ''}' set for '${this.def.name}'.`;
+      }
       const m = /CHECK constraint failed:\s*vdbf\.(.+)$/i.exec(message);
+      const rule = m && this.def.fields.find(x => lc(x.name) === lc(m[1].trim()));
+      if (rule && rule.validationText?.trim()) return rule.validationText.trim();
       if (m) return `The value in the '${caption(m[1].trim())}' field isn't valid for this field (it is too long, out of range, or empty where that is not allowed).`;
       return `One or more values are prohibited by a rule set for the table '${this.def.name}'.\n\n${message}`;
     }

@@ -8,6 +8,7 @@ import { compileCriteria } from '@vb/run/data/criteria';
 import { dateText, fieldKind, parseDateText, toVB, type FieldKind } from '@vb/run/data/dbValues';
 import { Null, dateFrom, parseNumberText, type VBDate, type VBValue } from '@vb/lang/values';
 import { declType } from './ddl';
+import { fieldRuleCriteria } from './ruleSql';
 import { TEXT_SIZE_DEFAULT, type FieldDef, type TableDef } from './types';
 
 export const DEFAULT_LOCALE = 'en-US';
@@ -135,9 +136,9 @@ export function defaultFor(f: FieldDef, now = new Date()): DbValue {
   return r.ok ? r.value : null;
 }
 
-// -- Validation Rules -----------------------------------------------------------------------------------------------
+export { fieldRuleCriteria };
 
-const VALUE = '[@value]';
+// -- Validation Rules -----------------------------------------------------------------------------------------------
 
 /** Date(), Now() and Time() in a rule as #literals# (the criteria reader has no functions): ">=Date()" works. */
 export function expandRuleFunctions(rule: string, now = new Date()): string {
@@ -150,28 +151,6 @@ export function expandRuleFunctions(rule: string, now = new Date()): string {
     const l = fn.toLowerCase();
     return l === 'date' ? `#${day}#` : l === 'now' ? `#${day} ${time}#` : `#${time}#`;
   });
-}
-
-/**
- * A field's Validation Rule as criteria about the value: a rule that starts with an operator (">0", "Between 1 And 9",
- * "Like 'A*'", "Is Not Null", ">0 And <100") is about the field itself, so the value is put in front of each such part.
- */
-export function fieldRuleCriteria(rule: string): string {
-  const out: string[] = [];
-  const re = /"(?:[^"]|"")*"|'(?:[^']|'')*'|#[^#]*#|\[[^\]]*\]|\s+|[A-Za-z_][A-Za-z0-9_]*|<>|<=|>=|[<>=()]|[^\s]/g;
-  let expectOperand = true;
-  for (const m of rule.matchAll(re)) {
-    const t = m[0];
-    if (/^\s+$/.test(t)) { out.push(t); continue; }
-    const l = t.toLowerCase();
-    const isOp = ['<', '>', '=', '<>', '<=', '>='].includes(t) || ['like', 'between', 'is', 'in'].includes(l);
-    if (expectOperand && isOp) out.push(`${VALUE} `);
-    out.push(t);
-    if (t === '(' || ['and', 'or', 'not'].includes(l)) expectOperand = true;
-    else if (l === 'between') expectOperand = false;
-    else expectOperand = false;
-  }
-  return out.join('');
 }
 
 /** Why `rule` cannot be used (it can't be read), or null when it can. `field`: a field's rule (about its value). */

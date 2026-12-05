@@ -52,6 +52,12 @@ describe('Vibe Traders', () => {
     expect((await new RelationshipStore(vdb, schema).layout()).tables).toHaveLength(8);
   });
 
+  it('keeps its validation rules in the file', async () => {
+    await expect(vdb.execute('UPDATE [Order Details] SET Discount = 7')).rejects.toThrow(/CHECK constraint failed: vdbf\.Discount/);
+    await expect(vdb.execute('UPDATE [Products] SET UnitPrice = -1 WHERE ProductID = 1')).rejects.toThrow(/CHECK constraint/);
+    await expect(vdb.execute("UPDATE Orders SET RequiredDate = '2000-01-01' WHERE OrderID = 1")).rejects.toThrow(/CHECK constraint failed: vdbt\.rule/);
+  });
+
   it('is deterministic', async () => {
     const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'vdb-demo2-'));
     const v2 = await VdbFile.open(vdbApiOver(new NodeSqliteDb()), path.join(dir2, 'b.vdb'));

@@ -306,9 +306,53 @@ class Translator {
   /** Expression tokens to SQLite text. */
   expr(ts: Tok[]): string {
     const out: string[] = [];
+    // Jet compares text without regard to case: a string literal in a comparison, BETWEEN or IN list gets COLLATE NOCASE
+    // (numbers and columns are left alone, so indexes on them keep working); ORDER BY / GROUP BY items get it too
+    const NOCASE = 'COLLATE NOCASE';
+    const cmp = (t: Tok | undefined) => isOp(t, '=', '<>', '!=', '<', '>', '<=', '>=');
+    let between = 0;   // 1 after BETWEEN, 2 after its AND
+    let clause = false, itemStart = -1;
+    const endItem = (): void => {
+      if (clause && itemStart >= 0 && itemStart < out.length) {
+        let e = out.length;
+        if (/^(ASC|DESC)$/i.test(out[e - 1])) e--;
+        const body = out.slice(itemStart, e);
+        if (body.length && !(body.length === 1 && /^\d+$/.test(body[0]))) out.splice(e, 0, NOCASE);
+      }
+      itemStart = -1;
+    };
     for (let i = 0; i < ts.length; i++) {
-      const t = ts[i], next = ts[i + 1];
-      if (t.k === 'str') { out.push(lit(t.v)); continue; }
+      const t = ts[i], next = ts[i + 1], prev = ts[i - 1];
+      if (clause && (isOp(t, ',') || isKw(t, 'having', 'union', 'limit', 'offset'))) {
+        endItem();
+        if (!isOp(t, ',')) clause = false;
+        out.push(isOp(t, ',') ? ',' : t.v.toUpperCase());
+        if (isOp(t, ',')) itemStart = out.length;
+        continue;
+      }
+      if (isKw(t, 'order', 'group') && isKw(next, 'by')) {
+        endItem();
+        out.push(t.v.toUpperCase(), 'BY');
+        i++;
+        clause = true;
+        itemStart = out.length;
+        continue;
+      }
+      if (t.k === 'str') {
+        const text = cmp(prev) || cmp(next) || (between === 1 && isKw(prev, 'between')) || (between === 2 && isKw(prev, 'and'));
+        out.push(lit(t.v) + (text ? ` ${NOCASE}` : ''));
+        continue;
+      }
+      if (isKw(t, 'between')) between = 1;
+      else if (isKw(t, 'and') && between === 1) between = 2;
+      else if (isKw(t, 'and') || isKw(t, 'or')) between = 0;
+      if (isKw(t, 'in') && isOp(next, '(')) {
+        const inner = ts.slice(i + 2, closing(ts, i + 1));
+        if (inner.some(x => x.k === 'str')) {
+          const notAt = isKw(prev, 'not') && out[out.length - 1] === 'NOT';
+          if (notAt) out.splice(out.length - 1, 0, NOCASE); else out.push(NOCASE);
+        }
+      }
       if (t.k === 'num') { out.push(t.v); continue; }
       if (t.k === 'date') { out.push(dateLiteral(t.v)); continue; }
       if (t.k === 'op') {
@@ -351,6 +395,7 @@ class Translator {
       out.push(this.nameSql(nm.parts));
       i = nm.end - 1;
     }
+    endItem();
     return join(out);
   }
 
@@ -604,6 +649,11 @@ export function translate(jet: string, ctx: TranslateContext = {}): Translation 
   }
   // CREATE TABLE ... AS and INSERT take the WITH inside their SELECT; the others in front
   return { ...r, sql: withSql + r.sql };
+}
+
+/** A Jet expression (a validation rule) as SQLite text. Throws "3075|message" when it cannot be read. */
+export function translateExpression(jet: string): string {
+  return new Translator({ ctx: {}, ctes: new Map(), stack: [] }).expr(lex(jet));
 }
 
 /** The type of query a Jet statement is (without translating it). */

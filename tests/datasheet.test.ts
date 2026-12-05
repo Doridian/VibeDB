@@ -188,7 +188,7 @@ describe('Datasheet', () => {
   });
 
   it('re-reads the records on refresh', async () => {
-    await vdb.execute("INSERT INTO People (Name) VALUES ('Dee')");
+    await vdb.execute("INSERT INTO People (Name, Age) VALUES ('Dee', 5)");
     await ds.refresh();
     expect(navCount()).toBe(' of 3');
   });
