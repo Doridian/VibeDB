@@ -52,6 +52,8 @@ export class DatabaseWindow {
   readonly win: MdiWindow;
   private category: Category = 'table';
   private selected: string | null = null;
+  /** The selected "Create … by …" shortcut row (its index), when no object is selected. */
+  private shortcut: number | null = null;
   private names: string[] = [];
   private readonly list: HTMLElement;
   private readonly catButtons = new Map<Category, HTMLElement>();
@@ -106,7 +108,7 @@ export class DatabaseWindow {
 
   /** Shows `cat` (and re-reads its objects). */
   async show(cat: Category): Promise<void> {
-    if (this.category !== cat) this.selected = null;
+    if (this.category !== cat) { this.selected = null; this.shortcut = null; }
     this.category = cat;
     for (const [c, b] of this.catButtons) b.classList.toggle('active', c === cat);
     try {
@@ -129,12 +131,14 @@ export class DatabaseWindow {
 
   private render(): void {
     this.list.textContent = '';
-    for (const s of SHORTCUTS[this.category]) {
+    SHORTCUTS[this.category].forEach((s, i) => {
       const row = this.row(s.icon, s.text, 'dbw-shortcut');
+      row.dataset.shortcut = String(i);
+      row.classList.toggle('selected', i === this.shortcut);
       row.addEventListener('dblclick', () => this.actions.create(this.category, s.how));
-      row.addEventListener('mousedown', () => this.select(null));
+      row.addEventListener('mousedown', () => this.selectShortcut(i));
       this.list.append(row);
-    }
+    });
     for (const name of this.names) {
       const row = this.row(ICONS[this.category], name, 'dbw-item');
       row.dataset.name = name;
@@ -154,19 +158,46 @@ export class DatabaseWindow {
 
   private select(name: string | null): void {
     this.selected = name;
-    for (const r of this.list.querySelectorAll<HTMLElement>('.dbw-item')) r.classList.toggle('selected', r.dataset.name === name);
+    this.shortcut = null;
+    this.paintSelection();
+  }
+
+  private selectShortcut(i: number): void {
+    this.selected = null;
+    this.shortcut = i;
+    this.paintSelection();
+  }
+
+  private paintSelection(): void {
+    for (const r of this.list.querySelectorAll<HTMLElement>('.dbw-item')) r.classList.toggle('selected', r.dataset.name === this.selected);
+    for (const r of this.list.querySelectorAll<HTMLElement>('.dbw-shortcut')) r.classList.toggle('selected', Number(r.dataset.shortcut) === this.shortcut);
     this.syncTools();
   }
 
   private syncTools(): void {
     const has = this.selected !== null;
-    for (const b of [this.toolButtons.open, this.toolButtons.design, this.toolButtons.delete]) b.disabled = !has;
+    // a selected shortcut opens (runs) with Open or Design, like double-clicking it
+    for (const b of [this.toolButtons.open, this.toolButtons.design]) b.disabled = !has && this.shortcut === null;
+    this.toolButtons.delete.disabled = !has;
     // a module has no Open: it opens in its code window, which is its Design view
     this.toolButtons.open.style.display = this.category === 'module' ? 'none' : '';
   }
 
-  private openSelected(): void { if (this.selected) this.actions.open(this.category, this.selected); }
-  private designSelected(): void { if (this.selected) this.actions.design(this.category, this.selected); }
+  private runShortcut(): boolean {
+    const s = this.shortcut === null ? undefined : SHORTCUTS[this.category][this.shortcut];
+    if (s) this.actions.create(this.category, s.how);
+    return !!s;
+  }
+
+  private openSelected(): void {
+    if (this.selected) this.actions.open(this.category, this.selected);
+    else this.runShortcut();
+  }
+
+  private designSelected(): void {
+    if (this.selected) this.actions.design(this.category, this.selected);
+    else this.runShortcut();
+  }
 
   private async deleteSelected(): Promise<void> {
     const name = this.selected;
@@ -187,10 +218,20 @@ export class DatabaseWindow {
 
   private onKey(e: KeyboardEvent): void {
     if (this.renaming) return;
-    const i = this.selected === null ? -1 : this.names.indexOf(this.selected);
+    // shortcuts and objects form one list: shortcuts first
+    const nShort = SHORTCUTS[this.category].length;
+    const total = nShort + this.names.length;
+    const i = this.shortcut !== null ? this.shortcut : this.selected === null ? -1 : nShort + this.names.indexOf(this.selected);
+    const go = (j: number) => {
+      if (!total) return;
+      j = Math.max(0, Math.min(total - 1, j));
+      if (j < nShort) this.selectShortcut(j); else this.select(this.names[j - nShort]);
+    };
     switch (e.key) {
-      case 'ArrowDown': if (this.names.length) this.select(this.names[Math.min(this.names.length - 1, i + 1)]); break;
-      case 'ArrowUp': if (this.names.length) this.select(this.names[Math.max(0, i - 1)]); break;
+      case 'ArrowDown': go(i + 1); break;
+      case 'ArrowUp': go(i < 0 ? 0 : i - 1); break;
+      case 'Home': go(0); break;
+      case 'End': go(total - 1); break;
       case 'Enter': this.openSelected(); break;
       case 'Delete': void this.deleteSelected(); break;
       case 'F2': this.startRename(); break;

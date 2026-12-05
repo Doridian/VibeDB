@@ -36,8 +36,8 @@
 .dbw-row { display: flex; align-items: center; gap: 4px; padding: 1px 2px; white-space: nowrap; cursor: default; }
 .dbw-icon { flex: none; width: 16px; height: 16px; display: inline-flex; }
 .dbw-label { padding: 0 2px; }
-.dbw-item.selected .dbw-label { background: #000080; color: #fff; }
-.dbw-list:not(:focus) .dbw-item.selected .dbw-label { background: #c0c0c0; color: #000; }
+.dbw-item.selected .dbw-label, .dbw-shortcut.selected .dbw-label { background: #000080; color: #fff; }
+.dbw-list:not(:focus) .dbw-item.selected .dbw-label, .dbw-list:not(:focus) .dbw-shortcut.selected .dbw-label { background: #c0c0c0; color: #000; }
 .dbw-rename { height: 16px; padding: 0 2px; font: inherit; }
 
 /* -- About ------------------------------------------------------------------------------------------------------- */
