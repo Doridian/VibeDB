@@ -7,7 +7,7 @@ import { h } from '@vb/ui98/dom';
 import { messageBox98, vbYes } from '@vb/ui98/dialogs';
 import type { DbValue } from '../backend/vdbApi';
 import { defaultFor, editText, validateField, validateRecord } from '../schema/fieldValues';
-import type { FieldDef } from '../schema/types';
+import type { DatasheetLayout, FieldDef } from '../schema/types';
 import { SELECTOR } from '../shell/icons';
 import type { DatasheetData } from './datasheetData';
 import { openLookupDropdown, type LookupDropdown } from './lookupDropdown';
@@ -34,6 +34,8 @@ export interface GridHost {
   changed(): void;
   error(e: unknown): void;
   contextMenu(e: MouseEvent, where: 'cell' | 'header'): void;
+  /** Column widths, hidden or frozen columns changed: the layout to save. */
+  layoutChanged(layout: DatasheetLayout): void;
 }
 
 export class DatasheetGrid {
@@ -50,6 +52,12 @@ export class DatasheetGrid {
   private newValues: DbValue[] | null = null;
   private fieldStart = '';
   private widths: number[] = [];
+  /** Names of hidden and frozen fields (lower case). */
+  private hiddenNames = new Set<string>();
+  private frozenNames: string[] = [];
+  /** The selected columns (field indexes, inclusive range in visible order), chosen with the column headers. */
+  colSelection: { from: number; to: number } | null = null;
+  private colAnchor = 0;
   private readonly head: HTMLElement;
   private readonly body: HTMLElement;
   private readonly editor: HTMLTextAreaElement;
@@ -87,7 +95,91 @@ export class DatasheetGrid {
 
   private resetWidths(): void {
     const old = new Map(this.fields.map((f, i) => [f.name, this.widths[i]]));
-    this.widths = this.fields.map(f => old.get(f.name) ?? defaultWidth(f));
+    const saved = new Map(Object.entries(this.data.def.datasheet?.widths ?? {}).map(([k, v]) => [k.toLowerCase(), v]));
+    this.widths = this.fields.map(f => old.get(f.name) ?? saved.get(f.name.toLowerCase()) ?? defaultWidth(f));
+  }
+
+  /** Reads hidden and frozen columns from the table's saved layout. */
+  loadLayout(): void {
+    const l = this.data.def.datasheet;
+    this.hiddenNames = new Set((l?.hidden ?? []).map(n => n.toLowerCase()));
+    this.frozenNames = (l?.frozen ?? []).map(n => n.toLowerCase());
+    this.colSelection = null;
+  }
+
+  /** The visible fields (indexes): frozen ones first, then the others in design order. */
+  visible(): number[] {
+    const idx = (n: string) => this.fields.findIndex(f => f.name.toLowerCase() === n);
+    const frozen = this.frozenNames.map(idx).filter(i => i >= 0 && !this.hiddenNames.has(this.fields[i].name.toLowerCase()));
+    const rest = this.fields.map((f, i) => i).filter(i => !frozen.includes(i) && !this.hiddenNames.has(this.fields[i].name.toLowerCase()));
+    return [...frozen, ...rest];
+  }
+  isFrozen(col: number): boolean { return this.frozenNames.includes(this.fields[col]?.name.toLowerCase()); }
+  isHidden(col: number): boolean { return this.hiddenNames.has(this.fields[col]?.name.toLowerCase()); }
+  /** Total width of the frozen columns (including the record selectors). */
+  private get frozenWidth(): number {
+    return this.visible().filter(c => this.isFrozen(c)).reduce((a, c) => a + this.widths[c], SEL_W);
+  }
+
+  currentLayout(): DatasheetLayout {
+    const widths: Record<string, number> = {};
+    this.fields.forEach((f, i) => { widths[f.name] = this.widths[i]; });
+    return {
+      widths,
+      hidden: this.fields.filter(f => this.hiddenNames.has(f.name.toLowerCase())).map(f => f.name),
+      frozen: this.visible().filter(c => this.isFrozen(c)).map(c => this.fields[c].name),
+    };
+  }
+
+  private layoutChanged(): void {
+    const layout = this.currentLayout();
+    this.data.def.datasheet = layout;
+    this.host.layoutChanged(layout);
+    this.render();
+    this.host.changed();
+  }
+
+  /** Hides (or shows) fields by name; the current cell moves to a visible column. */
+  setHidden(names: string[]): void {
+    this.hiddenNames = new Set(names.map(n => n.toLowerCase()));
+    this.frozenNames = this.frozenNames.filter(n => !this.hiddenNames.has(n));
+    this.ensureVisibleCol();
+    this.colSelection = null;
+    this.layoutChanged();
+  }
+
+  /** Freezes the selected columns (or the current one): they move to the left and stay put when scrolling. */
+  freezeSelected(): void {
+    const cols = this.selectedCols();
+    this.frozenNames = [...this.visible().filter(c => this.isFrozen(c) || cols.includes(c)).map(c => this.fields[c].name.toLowerCase())];
+    this.el.scrollLeft = 0;
+    this.layoutChanged();
+  }
+
+  unfreezeAll(): void {
+    this.frozenNames = [];
+    this.layoutChanged();
+  }
+
+  hideSelected(): void {
+    const cols = this.selectedCols();
+    const names = [...this.hiddenNames, ...cols.map(c => this.fields[c].name.toLowerCase())];
+    // never hide every column
+    if (names.length >= this.fields.length) return;
+    this.setHidden(names);
+  }
+
+  /** The selected columns, or the current one. */
+  selectedCols(): number[] {
+    const vis = this.visible();
+    if (!this.colSelection) return [this.cur.col];
+    const a = vis.indexOf(this.colSelection.from), b = vis.indexOf(this.colSelection.to);
+    return vis.slice(Math.min(a, b), Math.max(a, b) + 1);
+  }
+
+  private ensureVisibleCol(): void {
+    const vis = this.visible();
+    if (!vis.includes(this.cur.col) && vis.length) { this.cur.col = vis[0]; this.loadEditor(); }
   }
 
   /** Runs `fn` after everything queued before it; failures go to the host. */
@@ -124,11 +216,17 @@ export class DatasheetGrid {
 
   private colLeft(col: number): number {
     let x = SEL_W;
-    for (let i = 0; i < col; i++) x += this.widths[i];
+    for (const c of this.visible()) { if (c === col) break; x += this.widths[c]; }
     return x;
   }
 
-  private get totalWidth(): number { return this.widths.reduce((a, b) => a + b, SEL_W); }
+  private get totalWidth(): number { return this.visible().reduce((a, c) => a + this.widths[c], SEL_W); }
+
+  /** Style that keeps a frozen column's cell at the left while the datasheet scrolls sideways. */
+  private frozenStyle(col: number): Record<string, string> {
+    if (!this.isFrozen(col)) return {};
+    return { position: 'sticky', left: `${this.colLeft(col)}px`, zIndex: '1' };
+  }
 
   private visibleRange(): [number, number] {
     const height = this.el.clientHeight || 400;   // no layout (tests): as if 400 pixels high
@@ -172,14 +270,20 @@ export class DatasheetGrid {
   }
 
   private renderHead(): void {
-    const cells = this.fields.map((f, i) => {
+    const cells = this.visible().map(i => {
+      const f = this.fields[i];
       const grip = h('span', { class: 'ds-resize' });
       grip.addEventListener('mousedown', e => this.startResize(e, i));
-      return h('div', { class: `ds-hcell${i === this.cur.col ? ' current' : ''}`, 'data-col': String(i), style: { width: `${this.widths[i]}px` } },
+      return h('div', { class: `ds-hcell${i === this.cur.col ? ' current' : ''}${this.isColSelected(i) ? ' selected' : ''}${this.isFrozen(i) ? ' frozen' : ''}`, 'data-col': String(i),
+        style: { width: `${this.widths[i]}px`, ...this.frozenStyle(i), ...(this.isFrozen(i) ? { zIndex: '2' } : {}) } },
         h('span', { class: 'ds-htext' }, f.caption || f.name), grip);
     });
     this.head.replaceChildren(h('div', { class: 'ds-corner' }), ...cells);
     this.head.style.width = `${this.totalWidth}px`;
+  }
+
+  private isColSelected(col: number): boolean {
+    return !!this.colSelection && this.selectedCols().includes(col);
   }
 
   private selectorGlyph(r: number): string {
@@ -192,10 +296,11 @@ export class DatasheetGrid {
     const sel = h('div', { class: 'ds-sel', 'data-row': String(r) });
     sel.innerHTML = this.selectorGlyph(r);
     const row = h('div', { class: `ds-row${selected ? ' selected' : ''}${r === this.newRow ? ' ds-new' : ''}`, style: { top: `${r * ROW_H}px` } }, sel);
-    this.fields.forEach((f, c) => {
+    const colSel = this.colSelection ? new Set(this.selectedCols()) : null;
+    this.visible().forEach(c => {
       const cell = h('div', {
-        class: `ds-cell${this.rightAligned(c) ? ' ds-num' : ''}${r === this.cur.row && c === this.cur.col ? ' current' : ''}`,
-        'data-row': String(r), 'data-col': String(c), style: { width: `${this.widths[c]}px` },
+        class: `ds-cell${this.rightAligned(c) ? ' ds-num' : ''}${r === this.cur.row && c === this.cur.col ? ' current' : ''}${colSel?.has(c) ? ' colsel' : ''}${this.isFrozen(c) ? ' frozen' : ''}`,
+        'data-row': String(r), 'data-col': String(c), style: { width: `${this.widths[c]}px`, ...this.frozenStyle(c) },
       });
       if (v) this.fillCell(cell, r, c, v[c]);
       row.append(cell);
@@ -218,7 +323,10 @@ export class DatasheetGrid {
     const f = this.fields[col];
     const ed = this.editor;
     ed.style.top = `${row * ROW_H}px`;
-    ed.style.left = `${this.colLeft(col)}px`;
+    // a frozen column's editor follows the horizontal scroll
+    const shift = this.isFrozen(col) ? this.el.scrollLeft : 0;
+    ed.style.left = `${this.colLeft(col) + shift}px`;
+    ed.style.display = this.isHidden(col) ? 'none' : '';
     ed.style.width = `${this.widths[col]}px`;
     ed.classList.toggle('ds-num', this.rightAligned(col));
     ed.classList.toggle('ds-hidden', !f || f.type === 'yesno');
@@ -226,7 +334,7 @@ export class DatasheetGrid {
     this.dropButton.style.display = lookup ? '' : 'none';
     if (lookup) {
       this.dropButton.style.top = `${row * ROW_H}px`;
-      this.dropButton.style.left = `${this.colLeft(col) + this.widths[col] - 16}px`;
+      this.dropButton.style.left = `${this.colLeft(col) + shift + this.widths[col] - 16}px`;
     }
   }
 
@@ -258,8 +366,10 @@ export class DatasheetGrid {
     const top = row * ROW_H, el = this.el, headH = ROW_H;
     if (top < el.scrollTop) el.scrollTop = top;
     else if (el.clientHeight && top + ROW_H + headH > el.scrollTop + el.clientHeight) el.scrollTop = top + ROW_H + headH - el.clientHeight;
+    if (this.isFrozen(col)) return;
     const left = this.colLeft(col), right = left + this.widths[col];
-    if (left - SEL_W < el.scrollLeft) el.scrollLeft = left - SEL_W;
+    const fz = this.frozenWidth;
+    if (left - fz < el.scrollLeft) el.scrollLeft = left - fz;
     else if (el.clientWidth && right > el.scrollLeft + el.clientWidth) el.scrollLeft = right - el.clientWidth;
   }
 
@@ -337,7 +447,8 @@ export class DatasheetGrid {
   async go(row: number, col: number, o: { edit?: boolean; keepSelection?: boolean } = {}): Promise<boolean> {
     row = Math.max(0, Math.min(this.rowCount - 1, row));
     col = Math.max(0, Math.min(this.fields.length - 1, col));
-    if (!o.keepSelection) this.selection = null;
+    if (!o.keepSelection) { this.selection = null; this.colSelection = null; }
+    if (this.isHidden(col) && this.visible().length) col = this.visible()[0];
     if (row !== this.cur.row || col !== this.cur.col) {
       if (!await this.commitField()) return false;
       if (row !== this.cur.row && !await this.saveRecord()) return false;
@@ -359,7 +470,9 @@ export class DatasheetGrid {
     this.discardRecord();
     this.selection = null;
     this.resetWidths();
+    this.loadLayout();
     this.cur = { row: Math.max(0, Math.min(this.rowCount - 1, row)), col: Math.min(this.cur.col, Math.max(0, this.fields.length - 1)) };
+    if (!this.visible().includes(this.cur.col) && this.visible().length) this.cur.col = this.visible()[0];
     if (this.cur.row < this.data.count) await this.data.load(this.cur.row, this.cur.row + 1);
     this.loadEditor();
     this.scrollIntoView();
@@ -437,16 +550,18 @@ export class DatasheetGrid {
   // -- keyboard --------------------------------------------------------------------------------------------------------
 
   private onKey(e: KeyboardEvent): void {
-    const last = this.fields.length - 1;
-    const edit = this.mode === 'edit';
+    const vis = () => this.visible();
+    const colAt = (p: number) => { const v = vis(); return v[Math.max(0, Math.min(v.length - 1, p))]; };
+        const edit = this.mode === 'edit';
     // targets are worked out when the move runs: keys pressed while an earlier move is still saving add up
     const go = (to: (row: number, col: number) => [number, number]) => {
       e.preventDefault();
       void this.run(() => this.go(...to(this.cur.row, this.cur.col)));
     };
     const next = (dir: 1 | -1) => go((row, col) => {
-      if (dir === 1) return col < last ? [row, col + 1] : [row + 1, 0];
-      return col > 0 ? [row, col - 1] : row > 0 ? [row - 1, last] : [row, col];
+      const v = vis(), p = v.indexOf(col);
+      if (dir === 1) return p < v.length - 1 ? [row, v[p + 1]] : [row + 1, v[0]];
+      return p > 0 ? [row, v[p - 1]] : row > 0 ? [row - 1, v[v.length - 1]] : [row, col];
     });
     const lastRecord = () => Math.max(0, this.rowCount - (this.data.readOnly ? 1 : 2));
     if (this.dropdown && ['ArrowDown', 'ArrowUp', 'Enter'].includes(e.key)) {
@@ -478,10 +593,10 @@ export class DatasheetGrid {
       case 'ArrowRight': if (!edit) next(1); return;
       case 'ArrowLeft': if (!edit) next(-1); return;
       case 'Home':
-        if (e.ctrlKey) go(() => [0, 0]); else if (!edit) go(row => [row, 0]);
+        if (e.ctrlKey) go(() => [0, colAt(0)]); else if (!edit) go(row => [row, colAt(0)]);
         return;
       case 'End':
-        if (e.ctrlKey) go(() => [lastRecord(), last]); else if (!edit) go(row => [row, last]);
+        if (e.ctrlKey) go(() => [lastRecord(), colAt(Infinity)]); else if (!edit) go(row => [row, colAt(Infinity)]);
         return;
       case 'F2':
         e.preventDefault();
@@ -535,6 +650,19 @@ export class DatasheetGrid {
       });
       return;
     }
+    if (at.header) {   // a column header: selects the column (Shift: a range from the one selected before)
+      const col = at.col!;
+      const anchor = e.shiftKey && this.colSelection ? this.colAnchor : col;
+      void this.run(async () => {
+        if (!await this.go(this.cur.row, col)) return;
+        this.colAnchor = anchor;
+        this.colSelection = { from: anchor, to: col };
+        this.selection = null;
+        this.render();
+        this.host.changed();
+      });
+      return;
+    }
     const isCheck = (e.target as Element).matches('input[type=checkbox]');
     void this.run(async () => {
       if (!await this.go(at.row, at.col!, { edit: !at.header })) return;
@@ -547,7 +675,13 @@ export class DatasheetGrid {
     e.preventDefault();
     if (!at || at.col === null) return;
     void this.run(async () => {
-      if (await this.go(at.row, at.col!)) this.host.contextMenu(e, at.header ? 'header' : 'cell');
+      if (at.header && !this.isColSelected(at.col!)) {
+        if (!await this.go(this.cur.row, at.col!)) return;
+        this.colSelection = { from: at.col!, to: at.col! };
+        this.colAnchor = at.col!;
+        this.render();
+      } else if (!at.header && !await this.go(at.row, at.col!)) return;
+      this.host.contextMenu(e, at.header ? 'header' : 'cell');
     });
   }
 
@@ -556,7 +690,7 @@ export class DatasheetGrid {
     e.stopPropagation();
     const x0 = e.clientX, w0 = this.widths[col];
     const move = (ev: MouseEvent) => { this.widths[col] = Math.max(MIN_COL_W, w0 + ev.clientX - x0); this.render(); };
-    const up = () => { this.doc.removeEventListener('mousemove', move, true); this.doc.removeEventListener('mouseup', up, true); };
+    const up = () => { this.layoutChanged(); this.doc.removeEventListener('mousemove', move, true); this.doc.removeEventListener('mouseup', up, true); };
     this.doc.addEventListener('mousemove', move, true);
     this.doc.addEventListener('mouseup', up, true);
   }

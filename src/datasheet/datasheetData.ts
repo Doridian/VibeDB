@@ -47,6 +47,8 @@ export class DatasheetData {
   def!: TableDef;
   /** Why the records cannot be changed, or null when they can. */
   readOnlyReason: string | null = null;
+  /** The layout (widths, hidden and frozen columns) can be saved: a real table, not a view or query result. */
+  layoutStorable = false;
   sort: SortOrder | null = null;
   filters: FilterTerm[] = [];
   private identity: Identity = { cols: [], rowid: false };
@@ -73,7 +75,9 @@ export class DatasheetData {
   /** Reads the design, the lookup lists and the records again (the table changed elsewhere). */
   async reload(): Promise<void> {
     if (this.source) return this.reloadSource();
-    const def = await this.schema.get(this.table) ?? await this.viewDef();
+    const tableDef = await this.schema.get(this.table);
+    this.layoutStorable = !!tableDef;
+    const def = tableDef ?? await this.viewDef();
     if (!def) throw new Error(`3078|The table '${this.table}' does not exist.`);
     this.def = def;
     this.identity = await this.findIdentity();
@@ -105,6 +109,7 @@ export class DatasheetData {
       if (v !== undefined && typeof v === 'object') return inferField(name, 'BLOB');
       return inferField(name, '');
     });
+    this.layoutStorable = false;
     this.def = { name: src.title, fields, indexes: [] };
     this.identity = { cols: [], rowid: false };
     this.readOnlyReason = 'This Recordset is not updateable.';

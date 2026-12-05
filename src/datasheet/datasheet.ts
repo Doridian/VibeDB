@@ -11,6 +11,7 @@ import { ICONS, iconUrl } from '../shell/icons';
 import { DatasheetData, type DatasheetSource } from './datasheetData';
 import { DatasheetGrid } from './grid';
 import { showFindDialog } from './findDialog';
+import { showColumnsDialog } from './columnsDialog';
 import './datasheet.css';
 
 export interface DatasheetOptions { mdiHost: HTMLElement; vdb: VdbFile; schema: SchemaStore; table?: string; source?: DatasheetSource; offset: number; onError(e: unknown): void }
@@ -23,6 +24,7 @@ export interface Datasheet {
 
 interface Commands {
   save(): void; sortAsc(): void; sortDesc(): void; filterSelection(): void; filterExclude(): void; removeFilter(): void;
+  hideColumns(): void; unhideColumns(): void; freezeColumns(): void; unfreezeAll(): void;
   find(): void; newRecord(): void; deleteRecord(): void;
 }
 
@@ -39,6 +41,7 @@ export async function openDatasheet(o: DatasheetOptions): Promise<Datasheet> {
     changed: () => { nav.update(); toolbar.refresh(); },
     error: e => o.onError(e),
     contextMenu: (e, where) => showContextMenu(e, where),
+    layoutChanged: layout => { if (data.layoutStorable) void o.schema.saveDatasheetLayout(data.table, layout).catch(e => o.onError(e)); },
   });
 
   /** Saves the current record, then changes the sort or filter and reads the records again. */
@@ -57,6 +60,14 @@ export async function openDatasheet(o: DatasheetOptions): Promise<Datasheet> {
     filterExclude: () => { const v = grid.currentValue(); requery(() => data.addFilter({ field: field(), value: v, exclude: true })); },
     removeFilter: () => requery(() => data.removeFilterSort()),
     find: () => void grid.run(() => find()),
+    hideColumns: () => grid.hideSelected(),
+    unhideColumns: () => void grid.run(async () => {
+      const hidden = await showColumnsDialog(doc, grid.fields.map((f, i) => ({ caption: f.caption || f.name, name: f.name, shown: !grid.isHidden(i) })));
+      if (hidden) grid.setHidden(hidden);
+      grid.focus();
+    }),
+    freezeColumns: () => grid.freezeSelected(),
+    unfreezeAll: () => grid.unfreezeAll(),
     newRecord: () => void grid.run(() => grid.go(grid.newRow, 0)),
     deleteRecord: () => void grid.run(() => grid.deleteRecords()),
   };
@@ -88,6 +99,13 @@ export async function openDatasheet(o: DatasheetOptions): Promise<Datasheet> {
       items.push({ separator: true },
         { label: 'Filter By &Selection', action: cmd.filterSelection, enabled: onRecord },
         { label: 'Filter E&xcluding Selection', action: cmd.filterExclude, enabled: onRecord });
+    }
+    if (where === 'header') {
+      items.push({ separator: true },
+        { label: '&Hide Columns', action: cmd.hideColumns },
+        { label: '&Unhide Columns...', action: cmd.unhideColumns },
+        { label: '&Freeze Columns', action: cmd.freezeColumns },
+        { label: 'Unfreeze &All Columns', action: cmd.unfreezeAll });
     }
     items.push({ label: '&Remove Filter/Sort', action: cmd.removeFilter, enabled: () => data.filtered || data.sort !== null },
       { separator: true }, { label: '&Find...', shortcut: 'Ctrl+F', action: cmd.find });

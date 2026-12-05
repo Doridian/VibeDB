@@ -58,3 +58,11 @@
 .ds-find { display: grid; grid-template-columns: auto 200px; gap: 6px 8px; align-items: center; padding: 4px; }
 .ds-find .cb98 { width: 100%; }
 .ds-find-case { display: flex; align-items: center; gap: 4px; }
+
+/* column selection, frozen columns, Unhide Columns, Find and Replace, Filter By Form */
+.ds-hcell.selected { background: var(--w98-title-from); color: #fff; }
+.ds-cell.colsel { background: var(--w98-title-from); color: #fff; }
+.ds-cell.frozen { background: #fff; box-shadow: 2px 0 0 #808080; }
+.ds-cell.colsel.frozen { background: var(--w98-title-from); }
+.ds-columns { box-sizing: border-box; width: 220px; height: 160px; overflow: auto; background: #fff; box-shadow: var(--w98-sunken); padding: 2px; }
+.ds-columns-row { display: flex; align-items: center; gap: 4px; }
