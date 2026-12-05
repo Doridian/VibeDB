@@ -65,11 +65,9 @@ Private Sub Form_Current()
 End Sub
 
 Private Sub cmdOrders_Click()
-    Dim rs As Object
     If Me.NewRecord Then Exit Sub
-    Set rs = CurrentDb.OpenRecordset("SELECT Count(*) AS N FROM Orders WHERE CustomerID = '" & Me!CustomerID & "'")
-    lblCount.Caption = Me!CompanyName & " has placed " & rs!N & " orders."
-    rs.Close
+    lblCount.Caption = Me!CompanyName & " has placed " & DCount("*", "Orders", "CustomerID = '" & Me!CustomerID & "'") & " orders."
+    DoCmd.OpenForm "Orders", , , "CustomerID = '" & Me!CustomerID & "'"
 End Sub
 
 Private Sub cmdFind_Click()
@@ -189,7 +187,53 @@ End Sub
 `).f;
 }
 
+/** A switchboard: buttons that open the other forms (phase 9 will generate these). */
+function mainMenuForm(): FormDef {
+  const b = new FormBuilder({
+    Caption: 'Vibe Traders - Main Menu', Width: 4800, RecordSelectors: false, NavigationButtons: false,
+  });
+  b.section('formHeader', 700).section('detail', 3000);
+  section(b.f, 'formFooter').height = 0;
+  b.add('Label', 'Title', 'formHeader', 240, 120, 4300, 420, { Caption: 'Vibe Traders', Font: TITLE_FONT });
+  const buttons: [string, string][] = [
+    ['cmdCustomers', '&Customers'], ['cmdOrders', '&Orders'], ['cmdProducts', '&Products'], ['cmdNewOrder', '&New Order'],
+  ];
+  buttons.forEach(([n, c], i) => b.add('CommandButton', n, 'detail', 360, 180 + i * 520, 2200, 400, { Caption: c }));
+  b.add('Label', 'lblInfo', 'detail', 2800, 200, 1900, 1800, { Caption: '' });
+  b.add('CommandButton', 'cmdClose', 'detail', 360, 2340, 2200, 400, { Caption: 'C&lose' });
+  return b.code(`Option Compare Database
+Option Explicit
+
+Private Sub Form_Load()
+    lblInfo.Caption = DCount("*", "Customers") & " customers" & vbCrLf & _
+        DCount("*", "Orders", "ShippedDate Is Null") & " orders to ship" & vbCrLf & _
+        DCount("*", "Products", "UnitsInStock <= ReorderLevel And Discontinued = False") & " products to reorder"
+End Sub
+
+Private Sub cmdCustomers_Click()
+    OpenOnce "Customers"
+End Sub
+
+Private Sub cmdOrders_Click()
+    OpenOnce "Orders"
+End Sub
+
+Private Sub cmdProducts_Click()
+    OpenOnce "Products"
+End Sub
+
+Private Sub cmdNewOrder_Click()
+    DoCmd.OpenForm "Orders", , , , acFormAdd
+End Sub
+
+Private Sub cmdClose_Click()
+    DoCmd.Close
+End Sub
+`).f;
+}
+
 export const VIBE_TRADERS_FORMS: [string, () => FormDef][] = [
+  ['Main Menu', mainMenuForm],
   ['Customers', customersForm],
   ['Products', productsForm],
   ['Order Details Subform', orderDetailsForm],

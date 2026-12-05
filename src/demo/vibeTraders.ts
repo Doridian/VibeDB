@@ -314,15 +314,17 @@ WHERE Products.UnitsInStock > 100 AND Products.UnitsOnOrder = 0 AND Products.Dis
 
 // -- the module ---------------------------------------------------------------------------------------------------------
 
-const UTILITY_FUNCTIONS = `Option Explicit
+const UTILITY_FUNCTIONS = `Option Compare Database
+Option Explicit
 
-' Utility procedures for the Vibe Traders sample database. Run any Sub with F5 (the cursor in it) or from the Immediate window.
+' Utility procedures for the Vibe Traders sample database. Run any Sub with F5 (the cursor in it) or type its name
+' in the Immediate window (Ctrl+G); functions work there too: ? OrderTotal(1)
 
 ' Prints the five customers with the highest sales.
 Sub ShowTopCustomers()
     Dim rs As Object
     Dim n As Integer
-    Set rs = CurrentDb.OpenRecordset("SELECT CompanyName, OrderCount, TotalSales FROM [Sales by Customer] ORDER BY TotalSales DESC LIMIT 5")
+    Set rs = CurrentDb.OpenRecordset("SELECT TOP 5 CompanyName, OrderCount, TotalSales FROM [Sales by Customer] ORDER BY TotalSales DESC")
     Debug.Print "Top customers by sales"
     Do Until rs.EOF
         n = n + 1
@@ -334,15 +336,8 @@ End Sub
 
 ' Raises every unit price by pct percent (RaisePrices 5 = five percent).
 Sub RaisePrices(pct As Double)
-    Dim rs As Object
-    Set rs = CurrentDb.OpenRecordset("SELECT ProductID, UnitPrice FROM Products WHERE Discontinued = 0")
-    Do Until rs.EOF
-        rs.Edit
-        rs!UnitPrice = Round(rs!UnitPrice * (1 + pct / 100), 2)
-        rs.Update
-        rs.MoveNext
-    Loop
-    rs.Close
+    CurrentDb.Execute "UPDATE Products SET UnitPrice = Round(UnitPrice * " & Str(1 + pct / 100) & ", 2) WHERE Discontinued = False", dbFailOnError
+    Debug.Print CurrentDb.RecordsAffected & " prices raised by " & pct & "%"
 End Sub
 
 ' "VT-00042" for order 42.
@@ -352,25 +347,36 @@ End Function
 
 ' How many orders a customer has placed.
 Function CountOrders(CustomerID As String) As Long
-    Dim rs As Object
-    Set rs = CurrentDb.OpenRecordset("SELECT COUNT(*) AS N FROM Orders WHERE CustomerID = '" & Replace(CustomerID, "'", "''") & "'")
-    CountOrders = rs!N
-    rs.Close
+    CountOrders = DCount("*", "Orders", "CustomerID = '" & Replace(CustomerID, "'", "''") & "'")
 End Function
 
 ' Total value of an order after discounts.
 Function OrderTotal(OrderID As Long) As Currency
-    Dim rs As Object
-    Set rs = CurrentDb.OpenRecordset("SELECT SUM(UnitPrice * Quantity * (1 - Discount)) AS T FROM [Order Details] WHERE OrderID = " & OrderID)
-    If IsNull(rs!T) Then OrderTotal = 0 Else OrderTotal = rs!T
-    rs.Close
+    OrderTotal = Nz(DSum("UnitPrice * Quantity * (1 - Discount)", "Order Details", "OrderID = " & OrderID), 0)
 End Function
+
+' The company name of a customer ID (Null when there is no such customer).
+Function CompanyOf(CustomerID As String) As Variant
+    CompanyOf = DLookup("CompanyName", "Customers", "CustomerID = '" & Replace(CustomerID, "'", "''") & "'")
+End Function
+
+' Opens a form unless it is open already (the Main Menu's buttons use it).
+Sub OpenOnce(FormName As String)
+    If CurrentProject.AllForms(FormName).IsLoaded Then
+        Forms(FormName).SetFocus
+    Else
+        DoCmd.OpenForm FormName
+    End If
+End Sub
 
 ' A tour of the above.
 Sub Main()
+    Dim c As String
     ShowTopCustomers
-    Debug.Print FormatOrderNumber(42), CountOrders("BLUEK") & " orders for BLUEK"
+    c = DMin("CustomerID", "Customers")
+    Debug.Print FormatOrderNumber(42), CountOrders(c) & " orders for " & CompanyOf(c)
     Debug.Print "Order 1 totals " & Format(OrderTotal(1), "Currency")
+    Debug.Print DCount("*", "Orders", "ShippedDate Is Null") & " orders not shipped yet, oldest from " & DMin("OrderDate", "Orders", "ShippedDate Is Null")
 End Sub
 `;
 
