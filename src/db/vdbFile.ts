@@ -1,18 +1,25 @@
 // A .vdb database: one SQLite file. The user's tables are plain SQLite tables; everything else (queries, forms, reports,
 // modules, and later the field properties SQLite cannot express) lives in vdb_* system tables in the same file.
 
-import type { DbValue, VdbApi } from '../backend/vdbApi';
+import type { DbExecResult, DbQueryResult, DbValue, VdbApi } from '../backend/vdbApi';
 
 /** Bumped when the vdb_* tables change shape (migrations then run in `ensureSchema`). */
-export const VDB_FORMAT = 1;
+export const VDB_FORMAT = 2;
 
 export type ObjectKind = 'query' | 'form' | 'report' | 'module';
 export const OBJECT_KINDS: readonly ObjectKind[] = ['query', 'form', 'report', 'module'];
+
+/** Runs statements: the database itself, or the inside of a transaction. */
+export interface SqlRunner {
+  query(sql: string, params?: DbValue[]): Promise<DbQueryResult>;
+  execute(sql: string, params?: DbValue[]): Promise<DbExecResult>;
+}
 
 export interface VdbObject { id: number; kind: ObjectKind; name: string; data: string; created: string; modified: string }
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS vdb_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS vdb_tabledefs (name TEXT PRIMARY KEY COLLATE NOCASE, def TEXT NOT NULL, modified TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS vdb_objects (
   id INTEGER PRIMARY KEY,
   kind TEXT NOT NULL,
@@ -46,6 +53,8 @@ const now = (): string => new Date().toISOString();
 
 export class VdbFile {
   private closed = false;
+  /** Every statement goes through this chain, so a transaction's statements never interleave with others. */
+  private queue: Promise<unknown> = Promise.resolve();
 
   private constructor(private readonly api: VdbApi, private readonly id: number, readonly path: string) {}
 
@@ -84,8 +93,44 @@ export class VdbFile {
 
   private check(): void { if (this.closed) throw new Error('The database is closed.'); }
 
-  query(sql: string, params: DbValue[] = []) { this.check(); return this.api.query(this.id, sql, params); }
-  execute(sql: string, params: DbValue[] = []) { this.check(); return this.api.execute(this.id, sql, params); }
+  private enqueue<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(fn, fn);
+    this.queue = run.catch(() => {});
+    return run;
+  }
+
+  query(sql: string, params: DbValue[] = []) { this.check(); return this.enqueue(() => this.api.query(this.id, sql, params)); }
+  execute(sql: string, params: DbValue[] = []) { this.check(); return this.enqueue(() => this.api.execute(this.id, sql, params)); }
+
+  /**
+   * Runs `fn` in a transaction that nothing else on this connection interleaves with: committed when it resolves, rolled
+   * back when it throws. `foreignKeysOff`: foreign keys are not enforced during it (a table rebuild); `fn` must run
+   * `PRAGMA foreign_key_check` on the tables it touched.
+   */
+  transaction<T>(fn: (tx: SqlRunner) => Promise<T>, o: { foreignKeysOff?: boolean } = {}): Promise<T> {
+    this.check();
+    const tx: SqlRunner = {
+      query: (sql, params = []) => this.api.query(this.id, sql, params),
+      execute: (sql, params = []) => this.api.execute(this.id, sql, params),
+    };
+    return this.enqueue(async () => {
+      if (o.foreignKeysOff) await tx.execute('PRAGMA foreign_keys=OFF');
+      try {
+        await tx.execute('BEGIN IMMEDIATE');
+        let result: T;
+        try {
+          result = await fn(tx);
+          await tx.execute('COMMIT');
+        } catch (e) {
+          await tx.execute('ROLLBACK').catch(() => {});
+          throw e;
+        }
+        return result;
+      } finally {
+        if (o.foreignKeysOff) await tx.execute('PRAGMA foreign_keys=ON').catch(() => {});
+      }
+    });
+  }
 
   /** The user's tables, sorted by name. */
   async tables(): Promise<string[]> {

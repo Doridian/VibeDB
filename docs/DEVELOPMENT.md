@@ -34,7 +34,9 @@ Outside Nix you need Node 24+, Rust 1.94+ and the [Tauri 2 prerequisites](https:
 src/
   main.ts            desktop entry: Shell + TauriVdbApi
   backend/vdbApi.ts  the designer's database connections (vdb_* commands)
-  db/vdbFile.ts      the .vdb container: system tables, object store
+  db/vdbFile.ts      the .vdb container: system tables, object store, serialized transactions
+  schema/            tables: data types and field properties (types.ts), SQL for them (ddl.ts), reading and rebuilding
+                     tables (schemaStore.ts)
   shell/             main window, Database Window, icons, read-only table view
   vba/               AccessSession (RunSession + CurrentDb), the module workspace (code windows, Run Sub)
   dev/               browser harness (sql.js); not part of the production build
@@ -49,5 +51,9 @@ vendor/vibebasic/    VibeBasic, pinned to a release tag; imported as `@vb/...`
 - Bumping it: `git -C vendor/vibebasic fetch --tags && git -C vendor/vibebasic checkout vX.Y.Z`, then run all three test
   commands and compare `vendor/vibebasic/src-tauri/src/lib.rs` with ours: new commands must be registered in
   `src-tauri/src/lib.rs` and `src-tauri/src/app_commands.rs`.
+- **Tables**: SQLite's own schema is the truth for structure (columns, primary key, indexes, NOT NULL), so tables that SQL
+  or a program changes show up as they are; `vdb_tabledefs` adds what SQLite cannot express. Declared types are chosen
+  for both SQLite's affinity and VibeBasic's `fieldKind` (VARCHAR(n), LONGTEXT, DATETIME, YESNO, CURRENCY ...). Design
+  changes rebuild the table in one transaction (`SchemaStore.alter`); `planAlter` lists what would be lost first.
 - The program's database connections (VibeBasic's `db_*`) are closed at the end of every run; the designer's own
   connection (`vdb_*`) is separate for that reason. Both use WAL on the same file.

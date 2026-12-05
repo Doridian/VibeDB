@@ -2,45 +2,16 @@ import { afterEach, beforeEach, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import type { Backend } from '@vb/backend/backend';
-import { InlineFormHost } from '@vb/run/inlineFormHost';
-import type { Project } from '@vb/model/types';
-import { newProject } from '@vb/model/controls';
 import { vdbApiOver } from '../src/backend/vdbApi';
 import { VdbFile } from '../src/db/vdbFile';
-import { AccessSession } from '../src/vba/accessSession';
+import { runVba } from './support/runVba';
 import { NodeSqliteDb } from './support/nodeSqliteDb';
 
 let dir: string;
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vdb-session-')); });
 afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
 
-function moduleProject(code: string): Project {
-  const p = newProject();
-  p.forms = [];
-  p.modules = [{ id: 'm1', name: 'Module1', code }];
-  return p;
-}
-
-/** Runs Module1.<proc> against `dbPath` and resolves with the Debug.Print output once the program has ended. */
-async function run(program: NodeSqliteDb, dbPath: string, code: string, proc = 'Main'): Promise<string> {
-  const container = document.createElement('div');
-  document.body.appendChild(container);
-  let out = '';
-  let ended!: () => void;
-  const done = new Promise<void>(r => { ended = r; });
-  const session = new AccessSession(moduleProject(code), new InlineFormHost(container, program as unknown as Backend), {
-    debugPrint: (t, nl) => { out += nl ? `${t}\n` : t; },
-    onBreak: async () => 'end',
-    onEnded: () => ended(),
-    readFile: async () => { throw new Error('ENOENT'); },
-    appPath: dir,
-  }, { dbPath, dbName: dbPath });
-  await session.runProcedure('Module1', proc);
-  await done;
-  container.remove();
-  return out;
-}
+const run = (_program: NodeSqliteDb, dbPath: string, code: string) => runVba(dbPath, code).then(r => r.out);
 
 it('a module writes to and reads from the open .vdb through CurrentDb', async () => {
   const dbPath = path.join(dir, 'Pets.vdb');

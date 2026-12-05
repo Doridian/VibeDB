@@ -35,6 +35,7 @@
 | Phase | State | Notes |
 |---|---|---|
 | 0 Integration skeleton | **Done** (2026-12-05) | Tauri crate reusing VibeBasic's Rust modules; MDI shell and Database Window; `.vdb` container; modules in VibeBasic code windows; Run Sub with `CurrentDb`; Immediate window; read-only table view; browser harness (sql.js) and headless screenshots. Took about 35 min wall clock with 3 sub-agents. See [DEVELOPMENT.md](DEVELOPMENT.md) and [UPSTREAM.md](UPSTREAM.md). |
+| 1 `.vdb` container and schema | **Done** (2026-12-05) | `src/schema/`: data types and field properties, declared types both SQLite and VibeBasic read correctly, CHECK/NOT NULL/DEFAULT enforcement in the file itself, AutoNumber (rowid or trigger); `SchemaStore` reads any table (also ones SQL made) and changes designs by rebuild with conversions, loss warnings, carried foreign keys and triggers, and a refusal for SQL it cannot reproduce; renames via ALTER TABLE so references follow. A Sonnet review found data-loss bugs that are fixed and tested. No UI yet (that is phase 2). |
 
 ## Phases (agent hours)
 

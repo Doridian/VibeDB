@@ -12,6 +12,7 @@ import { h } from '@vb/ui98/dom';
 import type { MdiWindow } from '@vb/ui98/mdiWindow';
 import { parseDbError, type VdbApi } from '../backend/vdbApi';
 import { VdbFile } from '../db/vdbFile';
+import { SchemaStore } from '../schema/schemaStore';
 import { VbaWorkspace, type Immediate } from '../vba/vbaWorkspace';
 import { DatabaseWindow, type Category, type CreateHow } from './databaseWindow';
 import { ICONS } from './icons';
@@ -34,6 +35,7 @@ export class Shell {
   readonly layout: IdeLayout;
   readonly workspace: VbaWorkspace;
   private vdb: VdbFile | null = null;
+  private schema: SchemaStore | null = null;
   private dbWindow: DatabaseWindow | null = null;
   private tableWindows = new Map<string, MdiWindow>();
   private immediate: Immediate;
@@ -189,6 +191,8 @@ export class Shell {
       return;
     }
     this.vdb = vdb;
+    this.schema = new SchemaStore(vdb);
+    await this.schema.cleanup().catch(() => {});
     this.recent.add(path);
     await this.workspace.load(vdb);
     this.dbWindow = new DatabaseWindow(this.layout.mdiHost, vdb.name, {
@@ -213,6 +217,7 @@ export class Shell {
     this.dbWindow?.dispose();
     this.dbWindow = null;
     this.vdb = null;
+    this.schema = null;
     await vdb.close().catch(() => {});
     this.refreshUi();
   }
@@ -283,7 +288,7 @@ export class Shell {
     if (cat === 'module') return this.workspace.deleteModule(name);
     if (cat === 'table') {
       this.tableWindows.get(name.toLowerCase())?.close();
-      await this.vdb.execute(`DROP TABLE "${name.replace(/"/g, '""')}"`);
+      await this.schema!.drop(name);
       return;
     }
     await this.vdb.deleteObject(cat, name);
@@ -293,7 +298,8 @@ export class Shell {
     if (!this.vdb) return;
     if (cat === 'module') return this.workspace.renameModule(from, to);
     if (cat === 'table') {
-      await this.vdb.execute(`ALTER TABLE "${from.replace(/"/g, '""')}" RENAME TO "${to.replace(/"/g, '""')}"`);
+      this.tableWindows.get(from.toLowerCase())?.close();
+      await this.schema!.rename(from, to);
       return;
     }
     await this.vdb.renameObject(cat, from, to);
