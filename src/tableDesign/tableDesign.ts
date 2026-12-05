@@ -195,7 +195,7 @@ class TableDesignWindow implements TableDesign {
   private onFocusIn(row: GridRow, target: HTMLElement): void {
     const i = this.indexOf(row);
     const col = this.colOf(target);
-    if (i > this.count) { this.focusCell(this.count, col === 'sel' ? 'name' : col); return; }   // no gaps between fields
+    if (i > this.count) this.model.padTo(i - 1);   // empty rows between fields are allowed (and ignored on save)
     if (!this.selected.has(i)) this.selected.clear();
     this.hint.textContent = col === 'sel' ? DEFAULT_HINT : HINTS[col];
     if (i !== this.current) {
@@ -283,6 +283,7 @@ class TableDesignWindow implements TableDesign {
     const up = () => {
       this.doc.removeEventListener('mouseover', over, true);
       this.doc.removeEventListener('mouseup', up, true);
+      this.win.body.classList.remove('td-dragging');
       this.dropAt = -1;
       if (move && hover === from) this.selected = new Set([from]);   // a click on a selected row selects just it
       if (move && hover !== from) {
@@ -294,6 +295,7 @@ class TableDesignWindow implements TableDesign {
     };
     this.doc.addEventListener('mouseover', over, true);
     this.doc.addEventListener('mouseup', up, true);
+    if (move) this.win.body.classList.add('td-dragging');
   }
 
   private onSelectorKey(row: GridRow, e: KeyboardEvent): void {

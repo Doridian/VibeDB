@@ -4,6 +4,7 @@
 import {
   NUMBER_SIZES, NUMBER_SIZE_LABEL, TEXT_SIZE_MAX, type DataType, type FieldDef, type LookupProps, type NumberSize,
 } from '../schema/types';
+import { ruleProblem } from '../schema/fieldValues';
 import type { DesignModel, Indexed } from './designModel';
 
 export interface PropSpec {
@@ -17,6 +18,8 @@ export interface PropSpec {
   read(m: DesignModel, i: number): string;
   /** Applies typed text; returns a message when it is not acceptable (and changes nothing). */
   write(m: DesignModel, i: number, text: string): string | null;
+  /** Judges text while it is typed (nothing is changed); the message is what leaving the box would say. */
+  check?(text: string, m: DesignModel, i: number): string | null;
 }
 
 const NUMERIC_FORMATS = ['General Number', 'Currency', 'Fixed', 'Standard', 'Percent', 'Scientific'];
@@ -42,12 +45,30 @@ const DECIMALS = ['Auto', ...Array.from({ length: 16 }, (_, n) => String(n))];
 const field = (m: DesignModel, i: number): FieldDef => m.fields[i];
 const yn = (b: boolean | undefined) => (b ? 'Yes' : 'No');
 
+/** Text that must pass `problem`: textProp judges it while typing (check) and on leaving (write). */
+const checked = (problem: (text: string) => string | null): Partial<PropSpec> => ({ check: problem });
+
+/** A default value is an expression: quotes must pair up and brackets close. */
+function defaultProblem(text: string): string | null {
+  const t = text.trim();
+  if (!t) return null;
+  if ((t.match(/"/g) ?? []).length % 2) return 'The Default Value has a quotation mark without its partner.';
+  let depth = 0;
+  for (const ch of t.replace(/"[^"]*"/g, '')) depth += ch === '(' ? 1 : ch === ')' ? -1 : 0;
+  return depth ? 'The Default Value has unbalanced parentheses.' : null;
+}
+
 /** A text property stored as-is under `key` ('' clears it). */
 function textProp(id: string, label: string, key: 'format' | 'inputMask' | 'caption' | 'defaultValue' | 'validationRule' | 'validationText', hint: string, o: Partial<PropSpec> = {}): PropSpec {
   return {
     id, label, hint,
     read: (m, i) => field(m, i)[key] ?? '',
-    write: (m, i, t) => { m.patch(i, { [key]: t === '' ? undefined : t }); return null; },
+    write: (m, i, t) => {
+      const p = o.check?.(t, m, i);
+      if (p) return p;
+      m.patch(i, { [key]: t === '' ? undefined : t });
+      return null;
+    },
     ...o,
   };
 }
@@ -73,6 +94,7 @@ function sizeProp(f: FieldDef): PropSpec | null {
     return {
       id: 'size', label: 'Field Size', hint: SIZE_HINT,
       read: (m, i) => String(field(m, i).size ?? ''),
+      check: t => { const n = whole(t, 'The Field Size', 1, TEXT_SIZE_MAX); return typeof n === 'string' ? n : null; },
       write: (m, i, t) => {
         const n = whole(t, 'The Field Size', 1, TEXT_SIZE_MAX);
         if (typeof n === 'string') return n;
@@ -95,15 +117,25 @@ function sizeProp(f: FieldDef): PropSpec | null {
   };
 }
 
+/** Precision 1-28; Scale 0-28 and not more than the Precision. */
+function decimalProblem(id: 'precision' | 'scale', text: string, label: string, lo: number, hi: number, f: FieldDef): string | null {
+  const n = whole(text, `The ${label}`, lo, hi);
+  if (typeof n === 'string') return n;
+  if (id === 'scale' && n > (f.precision ?? 18)) return 'The Scale cannot be larger than the Precision.';
+  if (id === 'precision' && n < (f.scale ?? 0)) return 'The Precision cannot be smaller than the Scale.';
+  return null;
+}
+
 function decimalProps(f: FieldDef): PropSpec[] {
   if (f.type !== 'number' || f.numberSize !== 'decimal') return [];
   const part = (id: 'precision' | 'scale', label: string, lo: number, hi: number, hint: string): PropSpec => ({
     id, label, hint,
     read: (m, i) => String(field(m, i)[id] ?? ''),
+    check: (t, m, i) => decimalProblem(id, t, label, lo, hi, field(m, i)),
     write: (m, i, t) => {
-      const n = whole(t, `The ${label}`, lo, hi);
-      if (typeof n === 'string') return n;
-      m.patch(i, { [id]: n });
+      const p = decimalProblem(id, t, label, lo, hi, field(m, i));
+      if (p) return p;
+      m.patch(i, { [id]: Number(t) });
       return null;
     },
   });
@@ -134,7 +166,7 @@ function decimalPlacesProp(f: FieldDef): PropSpec | null {
   };
 }
 
-const INDEXABLE: readonly DataType[] = ['text', 'number', 'datetime', 'currency', 'autonumber', 'yesno'];
+const INDEXABLE: readonly DataType[] = ['text', 'memo', 'hyperlink', 'number', 'datetime', 'currency', 'autonumber', 'yesno'];
 
 function indexedProp(f: FieldDef): PropSpec | null {
   if (!INDEXABLE.includes(f.type)) return null;
@@ -162,9 +194,9 @@ export function generalProps(f: FieldDef): PropSpec[] {
       ? textProp('inputMask', 'Input Mask', 'inputMask', 'Enter a pattern that data entered in this field must follow. VibeDB stores it but does not enforce it.') : null,
     textProp('caption', 'Caption', 'caption', 'Enter a label for the field. It appears in datasheet column headings and forms. Press F1 for help on captions.'),
     t === 'autonumber' || t === 'ole' ? null
-      : textProp('defaultValue', 'Default Value', 'defaultValue', 'Enter a value that is entered automatically in this field in new records, such as 0, "Unknown", Date() or Now().'),
+      : textProp('defaultValue', 'Default Value', 'defaultValue', 'Enter a value that is entered automatically in this field in new records, such as 0, "Unknown", Date() or Now().', checked(defaultProblem)),
     t === 'autonumber' || t === 'ole' ? null
-      : textProp('validationRule', 'Validation Rule', 'validationRule', 'Enter an expression that limits the values that can be entered in the field, such as >=0 or Like "A*".'),
+      : textProp('validationRule', 'Validation Rule', 'validationRule', 'Enter an expression that limits the values that can be entered in the field, such as >=0 or Like "A*".', checked(t => (t.trim() ? ruleProblem(t, true) : null))),
     t === 'autonumber' || t === 'ole' ? null
       : textProp('validationText', 'Validation Text', 'validationText', 'Enter the message to display when the value entered breaks the Validation Rule.'),
     t === 'autonumber' || t === 'yesno' ? null : boolProp('required', 'Required', 'required', 'Select Yes to demand a value in this field of every record.'),
@@ -182,7 +214,7 @@ const CONTROL_LABEL: Record<LookupProps['displayControl'], string> = {
 };
 
 /** Fields that can show their data through a list. */
-export const lookupAble = (t: DataType): boolean => t === 'text' || t === 'number' || t === 'yesno';
+export const lookupAble = (t: DataType): boolean => ['text', 'number', 'yesno', 'currency', 'datetime', 'autonumber'].includes(t);
 
 const controlOf = (f: FieldDef): LookupProps['displayControl'] => f.lookup?.displayControl ?? (f.type === 'yesno' ? 'checkbox' : 'textbox');
 
@@ -209,6 +241,7 @@ function lookupNumber(id: string, label: string, key: 'boundColumn' | 'columnCou
   return {
     id, label, hint,
     read: (m, i) => String(field(m, i).lookup?.[key] ?? ''),
+    check: t => { const n = whole(t, label, min, max); return typeof n === 'string' ? n : null; },
     write: (m, i, t) => {
       const n = whole(t, label, min, max);
       if (typeof n === 'string') return n;

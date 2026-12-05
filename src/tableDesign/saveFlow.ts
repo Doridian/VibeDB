@@ -51,6 +51,7 @@ export async function chooseName(store: SchemaStore, p: SavePrompts): Promise<st
  * names are the stored names. Cancelling any question leaves everything as it was.
  */
 export async function runSave(model: DesignModel, store: SchemaStore, p: SavePrompts): Promise<SaveResult> {
+  model.stripBlankRows();
   const problems = model.problems();
   if (problems.length) {
     await p.showProblems(problems);

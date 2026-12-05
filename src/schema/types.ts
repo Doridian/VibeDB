@@ -138,6 +138,6 @@ export function normalizeField(f: FieldDef): FieldDef {
   if (out.type === 'autonumber' || out.type === 'ole') { delete out.defaultValue; delete out.validationRule; delete out.validationText; }
   if (out.type === 'autonumber') delete out.required;
   if (!['number', 'currency'].includes(out.type)) delete out.decimalPlaces;
-  if (!['text', 'number', 'yesno'].includes(out.type)) delete out.lookup;
+  if (!['text', 'number', 'yesno', 'currency', 'datetime', 'autonumber'].includes(out.type)) delete out.lookup;
   return out;
 }

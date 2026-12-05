@@ -52,8 +52,28 @@ export class DesignModel {
     this.baseline = this.snapshot();
   }
 
+  /** An empty row: no name, no description and nothing changed from a fresh field (such rows are ignored on save). */
+  isBlankRow(i: number): boolean {
+    const f = this.fields[i];
+    if (!f || f.name.trim() || f.description) return false;
+    const { sourceName: _s, ...rest } = f;
+    void _s;
+    return JSON.stringify(rest) === JSON.stringify(newField(''));
+  }
+
+  /** Removes the empty rows (before saving). */
+  stripBlankRows(): void {
+    this.fields = this.fields.filter((_, i) => !this.isBlankRow(i));
+  }
+
+  /** Makes sure there are rows (empty ones if need be) up to position `i`, so a field can be entered there. */
+  padTo(i: number): void {
+    while (this.fields.length <= i) this.fields.push({ ...newField(''), sourceName: '' });
+  }
+
   private snapshot(): string {
-    return JSON.stringify([this.name, this.fields, this.indexes, this.description, this.validationRule, this.validationText]);
+    const fields = this.fields.filter((_, i) => !this.isBlankRow(i));
+    return JSON.stringify([this.name, fields, this.indexes, this.description, this.validationRule, this.validationText]);
   }
 
   get dirty(): boolean { return this.snapshot() !== this.baseline; }
@@ -216,7 +236,7 @@ export class DesignModel {
   /** Why this design cannot be saved (empty when it can), in the order a user would meet them. */
   problems(): string[] {
     const out: string[] = [];
-    this.fields.forEach((f, i) => { if (!f.name.trim()) out.push(`Field ${i + 1} has no name. Enter a field name or delete the row.`); });
+    this.fields.forEach((f, i) => { if (!f.name.trim() && !this.isBlankRow(i)) out.push(`Field ${i + 1} has no name. Enter a field name or delete the row.`); });
     for (const f of this.fields) {
       const p = f.validationRule ? ruleProblem(f.validationRule, true) : null;
       if (p) out.push(`${f.name}: ${p}`);

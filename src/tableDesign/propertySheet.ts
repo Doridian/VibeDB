@@ -89,8 +89,16 @@ export class PropertySheet {
     } else {
       const input = h('input', { type: 'text', class: 'td-prop-input' });
       input.addEventListener('change', () => void commit(input.value));
+      // a value that would be refused turns red while it is typed, and the message comes when the box is left
+      const judge = () => {
+        const ed = this.editors.get(key);
+        const problem = ed?.spec.check?.(input.value, this.ctx.model, this.index) ?? null;
+        input.classList.toggle('td-invalid', !!problem);
+        input.title = problem ?? '';
+      };
+      input.addEventListener('input', judge);
       control = input;
-      editor = { spec: first, set: v => { if (input.value !== v) input.value = v; }, focus: () => input.focus() };
+      editor = { spec: first, set: v => { if (input.value !== v) input.value = v; judge(); }, focus: () => input.focus() };
     }
     this.editors.set(key, editor);
     const row = h('div', { class: 'td-prop', dataset: { prop: first.id } }, h('label', { class: 'td-prop-label' }, first.label), control);

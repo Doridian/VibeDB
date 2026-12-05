@@ -161,6 +161,7 @@ describe('DesignModel editing', () => {
   it('reports what keeps a design from saving', () => {
     const m = new DesignModel(people());
     m.addField('');
+    m.patch(m.fields.length - 1, { description: 'not blank' });
     m.patch(1, { validationRule: '>>> nonsense (' });
     m.addField('name');
     const text = m.problems().join('\n');
@@ -276,5 +277,49 @@ describe('saving', () => {
     const { p, log } = prompts();
     expect(await runSave(m, store, p)).toBe('failed');
     expect(log[0]).toMatch(/used more than once/);
+  });
+
+  it('ignores empty rows between fields and does not count them as changes', () => {
+    const m = new DesignModel(people());
+    m.padTo(6);
+    expect(m.fields.length).toBe(7);
+    expect(m.dirty).toBe(false);
+    expect(m.problems()).toEqual([]);
+    m.patch(6, { name: 'Late' });
+    expect(m.dirty).toBe(true);
+    m.stripBlankRows();
+    expect(m.fields.map(f => f.name).includes('Late')).toBe(true);
+    expect(m.fields.every(f => f.name)).toBe(true);
+  });
+
+  it('checks values while they are typed', () => {
+    const m = new DesignModel(people());
+    const size = generalProps(m.fields[1]).find(p => p.id === 'size')!;
+    expect(size.check!('300', m, 1)).toMatch(/Field Size/);
+    expect(size.check!('abc', m, 1)).toMatch(/whole number/);
+    expect(size.check!('40', m, 1)).toBeNull();
+    expect(size.write(m, 1, '300')).toMatch(/Field Size/);
+    const rule = generalProps(m.fields[1]).find(p => p.id === 'validationRule')!;
+    expect(rule.check!('>>> nonsense (', m, 1)).toBeTruthy();
+    expect(rule.write(m, 1, '>>> nonsense (')).toBeTruthy();
+    expect(rule.check!('', m, 1)).toBeNull();
+    const dflt = generalProps(m.fields[1]).find(p => p.id === 'defaultValue')!;
+    expect(dflt.check!('"abc', m, 1)).toMatch(/quotation/);
+    expect(dflt.check!('Left("a", 1)', m, 1)).toBeNull();
+    m.setType(1, 'number');
+    m.patch(1, { numberSize: 'decimal', precision: 10, scale: 2 });
+    const scale = generalProps(m.fields[1]).find(p => p.id === 'scale')!;
+    expect(scale.check!('11', m, 1)).toMatch(/Precision/);
+    expect(scale.check!('4', m, 1)).toBeNull();
+  });
+
+  it('allows Indexed for Memo and Hyperlink and a Lookup tab for more types', () => {
+    for (const type of ['memo', 'hyperlink'] as const) {
+      expect(generalProps({ name: 'x', type }).some(p => p.id === 'indexed')).toBe(true);
+    }
+    for (const type of ['currency', 'datetime', 'number', 'yesno'] as const) {
+      expect(lookupProps({ name: 'x', type }, []).length).toBeGreaterThan(0);
+    }
+    expect(lookupProps({ name: 'x', type: 'memo' }, [])).toEqual([]);
   });
 });
