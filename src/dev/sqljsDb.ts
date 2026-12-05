@@ -182,6 +182,7 @@ export class SqlJsDb implements DatabaseApi {
     try {
       db = memory ? new this.store.SQL.Database() : this.store.getDb(path);
       db.exec('SELECT count(*) FROM sqlite_master');
+      db.exec('PRAGMA foreign_keys = ON');   // db.rs enforces relationships on every connection
     } catch (e) { throw sqlErr(e); }
     const id = ++this.next;
     this.conns.set(id, { db, path, depth: 0, memory });

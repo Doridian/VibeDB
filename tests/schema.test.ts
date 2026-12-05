@@ -311,7 +311,7 @@ describe.each(BACKENDS)('SchemaStore on %s', (_name, make) => {
     await store.alter('Pets', addField((await store.get('Pets'))!, newField('Color')));
     await vdb.execute("INSERT INTO Pets (Owner, Name) VALUES (1, 'Tom')");
     expect((await vdb.query('SELECT What FROM Audit')).rows).toEqual([['Rex'], ['Tom']]);
-    expect(await errNo(vdb.execute("INSERT INTO Pets (Owner, Name) VALUES (9, 'Stray')"))).toBe(3317);
+    expect(await errNo(vdb.execute("INSERT INTO Pets (Owner, Name) VALUES (9, 'Stray')"))).toBe(3201);
 
     // the parent changes: the child's key still points at it, and cascades
     await store.alter('Owners', addField((await store.get('Owners'))!, newField('Phone')));
@@ -356,7 +356,7 @@ describe.each(BACKENDS)('SchemaStore on %s', (_name, make) => {
     await store.rename('People', 'PEOPLE');   // only the case
     const fk = await vdb.query('PRAGMA foreign_key_list(Pets)');
     expect(fk.rows[0][2]).toBe('PEOPLE');
-    expect(await errNo(vdb.execute('INSERT INTO Pets (Owner) VALUES (5)'))).toBe(3317);
+    expect(await errNo(vdb.execute('INSERT INTO Pets (Owner) VALUES (5)'))).toBe(3201);
     expect(await store.tableNames()).toEqual(['PEOPLE', 'Pets']);
     expect((await store.get('PEOPLE'))!.fields[0].type).toBe('autonumber');
   });

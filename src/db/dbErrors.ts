@@ -19,7 +19,8 @@ export function classifySqlError(code: number, msg: string): Error {
   const low = msg.toLowerCase();
   switch (code) {
     case SQLITE_CONSTRAINT:
-      return err(low.includes('unique') || low.includes('primary key') ? 3022 : low.includes('not null') ? 3314 : 3317, msg);
+      return err(low.includes('unique') || low.includes('primary key') ? 3022 : low.includes('not null') ? 3314
+        : low.includes('foreign key') ? 3201 : 3317, msg);
     case SQLITE_BUSY: case SQLITE_LOCKED: return err(3260, msg);
     case SQLITE_READONLY: return err(3027, msg);
     case SQLITE_NOTADB: return err(3343, msg);
