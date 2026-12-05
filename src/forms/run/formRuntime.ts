@@ -405,6 +405,7 @@ export class FormRuntime {
       if (v.inputEl) v.inputEl.tabIndex = -1;
       (parentId ? views.get(parentId)?.childHost : surface)?.append(v.el);
       views.set(ctl.c.id, v);
+      if (ctl.calc?.fn && values && ctl.c.type === 'TextBox') void this.calcForRow(ctl, values).then(val => v.update({ Text: this.textOf(ctl, val, false) }));
     }
     rowEl.addEventListener('mousedown', e => {
       if ((e.target as Element).closest('.vfr-selector')) return;
@@ -640,6 +641,7 @@ export class FormRuntime {
   recordValue(name: string): DbValue {
     const f = this.fieldDef(name);
     if (!f || !this.data) return null;
+    if (this.rowOverride) return this.rowOverride[this.data.fields.indexOf(f)] ?? null;
     if (f.name in this.buffer) return this.buffer[f.name];
     if (this.isNewRecord) return this.newValues?.[f.name] ?? null;
     const row = this.data.row(this.cur);
@@ -1153,6 +1155,19 @@ export class FormRuntime {
       }
     }
   }
+
+  /** A display-only row's calculated control: evaluated with that row's values standing in for the current record. */
+  private calcForRow(ctl: Ctl, values: DbValue[]): Promise<VBValue> {
+    const p = this.rowCalcs.then(async () => {
+      if (this.closed) return Null;
+      this.rowOverride = values;
+      try { return await this.env.call(this, ctl.calc!.fn!); } finally { this.rowOverride = null; }
+    });
+    this.rowCalcs = p.catch(() => Null);
+    return p;
+  }
+  private rowCalcs: Promise<unknown> = Promise.resolve();
+  private rowOverride: DbValue[] | null = null;
 
   /** Every calculated control evaluated again (after a change, a move, Me.Recalc). */
   async recalc(): Promise<void> {
