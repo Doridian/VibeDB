@@ -5,6 +5,7 @@ import { blockBrowserKeys } from '@vb/browserKeys';
 import { watchFontScale } from '@vb/ui98/fontScale';
 import { vdbApiOver } from '../backend/vdbApi';
 import { VdbFile } from '../db/vdbFile';
+import { createVibeTraders } from '../demo/vibeTraders';
 import { Shell } from '../shell/shell';
 import { createDevBackend } from './devBackend';
 import { SqlJsDb, SqlJsStore } from './sqljsDb';
@@ -14,6 +15,7 @@ watchFontScale();
 blockBrowserKeys(window);
 
 export const SAMPLE_PATH = '/dev/sample.vdb';
+export const DEMO_PATH = '/dev/demo.vdb';
 
 const MODULE1 = `Option Explicit
 
@@ -46,6 +48,14 @@ async function createSample(api: ReturnType<typeof vdbApiOver>): Promise<void> {
   await vdb.close();
 }
 
+/** (Re)creates /dev/demo.vdb: the Vibe Traders sample database. */
+async function createDemo(api: ReturnType<typeof vdbApiOver>): Promise<void> {
+  SqlJsStore.current.deleteFile(DEMO_PATH);
+  const vdb = await VdbFile.open(api, DEMO_PATH);
+  await createVibeTraders(vdb);
+  await vdb.close();
+}
+
 async function main(): Promise<void> {
   const SQL = await loadSqlJs();
   await SqlJsStore.init(SQL);
@@ -53,12 +63,14 @@ async function main(): Promise<void> {
   const api = vdbApiOver(new SqlJsDb());
   await applyPlatform(backend);
   if (new URLSearchParams(location.search).has('sample')) await createSample(api);
+  if (new URLSearchParams(location.search).has('demo')) await createDemo(api);
   const root = document.getElementById('app') ?? document.body;
   const shell = new Shell(root, backend, api);
   backend.onQuitRequested(() => { void shell.closeDatabase().finally(() => backend.quitApp()); });
   await backend.showMainWindow();
   const start = decodeURIComponent(location.hash.slice(1));
   if (start) await shell.openPath(start);
+  else if (new URLSearchParams(location.search).has('demo')) await shell.openPath(DEMO_PATH);
   else if (new URLSearchParams(location.search).has('sample')) await shell.openPath(SAMPLE_PATH);
 }
 

@@ -25,6 +25,7 @@ import { openTableWizard } from '../tableDesign/tableWizard';
 import { RecentFiles } from './recentFiles';
 import { QueryStore } from '../query/queryStore';
 import { runQuery } from '../query/queryRunner';
+import { createVibeTraders } from '../demo/vibeTraders';
 import { shellRunUi } from './queryUi';
 import { openQueryDesign, type QueryDesign } from '../query/design/queryDesign';
 import './shell.css';
@@ -160,7 +161,11 @@ export class Shell {
       },
       {
         label: '&Help',
-        items: [{ label: '&About VibeDB...', action: () => void this.about() }],
+        items: [
+          { label: '&Sample Database...', action: () => void this.sampleDatabase() },
+          { separator: true, label: '' },
+          { label: '&About VibeDB...', action: () => void this.about() },
+        ],
       },
     ];
   }
@@ -187,6 +192,33 @@ export class Shell {
     const path = await this.backend.showSaveDialog(VDB_FILTER, 'File New Database', '', 'db1.vdb');
     if (!path) return;
     await this.openPath(/\.vdb$/i.test(path) ? path : `${path}.vdb`);
+  }
+
+  /** Help > Sample Database: builds Vibe Traders in a file of the user's choice and opens it. */
+  async sampleDatabase(): Promise<void> {
+    const picked = await this.backend.showSaveDialog(VDB_FILTER, 'Save Sample Database', '', 'Vibe Traders.vdb');
+    if (!picked) return;
+    const path = /\.vdb$/i.test(picked) ? picked : `${picked}.vdb`;
+    await this.closeDatabase();
+    const prevStatus = this.status?.textContent ?? 'Ready';
+    if (this.status) this.status.textContent = 'Building the Vibe Traders sample database...';
+    this.doc.body.style.cursor = 'wait';
+    try {
+      const vdb = await VdbFile.open(this.vdbApi, path);
+      try {
+        if ((await vdb.tables()).length) throw new Error('That file already contains a database. Choose a new file name for the sample database.');
+        await createVibeTraders(vdb);
+      } finally {
+        await vdb.close();
+      }
+    } catch (e) {
+      await this.showError(e);
+      return;
+    } finally {
+      this.doc.body.style.cursor = '';
+      if (this.status) this.status.textContent = prevStatus;
+    }
+    await this.openPath(path);
   }
 
   async openDatabase(): Promise<void> {

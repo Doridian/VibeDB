@@ -17,7 +17,7 @@ Outside Nix you need Node 24+, Rust 1.94+ and the [Tauri 2 prerequisites](https:
 |---|---|
 | `npm run tauri dev` | The desktop app with hot reload (Vite on port 1430). |
 | `npx tauri build --debug --no-bundle` | A debug binary at `src-tauri/target/debug/vibedb`. `vibedb path/to/db.vdb` opens that database. |
-| `npm run dev`, then open `http://localhost:1430/dev.html?sample` | **Browser harness**: the real UI on an in-browser SQLite (sql.js, `src/dev/`), so Playwright can drive it. `?sample` (re)creates `/dev/sample.vdb`; `dev.html#/dev/x.vdb` opens a file. Files persist in IndexedDB. |
+| `npm run dev`, then open `http://localhost:1430/dev.html?sample` | **Browser harness**: the real UI on an in-browser SQLite (sql.js, `src/dev/`), so Playwright can drive it. `?sample` (re)creates `/dev/sample.vdb`; `?demo` builds the Vibe Traders sample at `/dev/demo.vdb` and opens it; `dev.html#/dev/x.vdb` opens a file. Files persist in IndexedDB. |
 | `scripts/xshot.sh out.png db.vdb ["xdotool cmd" ...]` | **Headless screenshots of the desktop app** in a virtual X server (it never opens on your own display). Needs the debug build. Under Xvfb, WebKitGTK reports Alt on function keys, so use the toolbar or menus instead of F5. |
 
 ## Tests
@@ -42,6 +42,7 @@ src/
   relationships/     Relationships window: layout model, field lists and join lines, dialogs (data side: schema/relationships.ts)
   query/             queries: Jet SQL to SQLite (jetSql.ts), saved queries and views (queryStore.ts), running them (queryRunner.ts),
                      the Query Design view (design/)
+  demo/              the Vibe Traders sample database (vibeTraders.ts), built through the stores; Help > Sample Database
   shell/             main window, Database Window, icons
   vba/               AccessSession (RunSession + CurrentDb), the module workspace (code windows, Run Sub)
   dev/               browser harness (sql.js); not part of the production build
