@@ -22,7 +22,8 @@ import { nextName, type VdbFile } from '../db/vdbFile';
 import { formModuleName, parseForm, serializeForm } from '../forms/formModel';
 import { ensureEventProc, NEW_FORM_MODULE } from '../forms/design/eventProcs';
 import { AccessSession, type FormsContext } from './accessSession';
-import { ACCESS_HELPERS_MODULE, ACCESS_HELPERS_SOURCE, prepareFormModule, type PreparedModule } from '../forms/run/formModule';
+import { prepareFormModule, type PreparedModule } from '../forms/run/formModule';
+import type { ShellHooks } from './accessObjects';
 import type { OpenFormOptions } from '../forms/run/formRuntime';
 import { QueryStore } from '../query/queryStore';
 import { SchemaStore } from '../schema/schemaStore';
@@ -47,6 +48,8 @@ export interface WorkspaceOptions {
   debug?: { localsHost: HTMLElement; watchHost: HTMLElement; showPane(name: 'locals' | 'watch'): void };
   /** A form's module was written into the form (an open Form Design window keeps that text). */
   onFormCode?: (formName: string, code: string) => void;
+  /** What the main window does for programs (DoCmd.OpenTable, OpenQuery results, Quit). */
+  shell?: ShellHooks;
 }
 
 function emptyProject(name: string): Project {
@@ -95,7 +98,11 @@ export class VbaWorkspace {
       createSession: (p, host, cb) => {
         const vdb = this.requireDb();
         const forms = this.formsContext(vdb);
-        return new AccessSession(this.withFormModules(p, forms.prepared), host, { ...cb, appName: vdb.name }, { dbPath: vdb.path, dbName: vdb.path, forms });
+        const immediate = this.pendingImmediate ?? undefined;
+        this.pendingImmediate = null;
+        return new AccessSession(this.withFormModules(p, forms.prepared), host, { ...cb, appName: vdb.name }, {
+          dbPath: vdb.path, dbName: vdb.path, forms, ...(o.shell ? { shell: o.shell } : {}), ...(immediate ? { immediate } : {}),
+        });
       },
     });
     if (o.debug) {
@@ -322,7 +329,6 @@ export class VbaWorkspace {
       ]),
     ];
     const modules = p.modules.filter(m => !names.has(m.name.toLowerCase()));
-    if (!modules.some(m => /^\s*(public\s+)?function\s+nz\b/im.test(m.code))) modules.push({ id: 'vdb:builtins', name: ACCESS_HELPERS_MODULE, code: ACCESS_HELPERS_SOURCE });
     return { ...p, forms, modules };
   }
 
@@ -366,6 +372,35 @@ export class VbaWorkspace {
     await this.run.start(false);
   }
 
+  private pendingImmediate: { line: string; done(result: string): void } | null = null;
+
+  /**
+   * An Immediate window line while no program runs: a program starts with the database's modules and forms (so
+   * CurrentDb, DoCmd, DLookup and the modules' functions are there), runs the line and keeps running while it opened forms.
+   */
+  async immediateLine(line: string): Promise<string> {
+    const vdb = this.requireDb();
+    if (this.ide.mode !== 'design') return this.currentSession?.immediate(line) ?? '';
+    await this.flush().catch(e => this.o.onError?.(e));
+    await this.loadFormModules(vdb);
+    let result = '';
+    this.pendingImmediate = { line, done: r => { result = r; } };
+    try {
+      await this.run.start(false);
+    } finally {
+      this.pendingImmediate = null;
+    }
+    return result;
+  }
+
+  /** What the Immediate window runs a line in: the running program, or (with a database open) a program started for it. */
+  immediateTarget(): { ended: boolean; immediate(line: string): Promise<string> } | null {
+    const s = this.currentSession;
+    if (s && !s.ended) return s;
+    if (!this.vdb) return null;
+    return { ended: false, immediate: line => this.immediateLine(line) };
+  }
+
   /** The open forms of the running program. */
   get openForms(): readonly import('../forms/run/formRuntime').FormRuntime[] { return this.currentSession?.openForms ?? []; }
 
@@ -380,7 +415,15 @@ export class VbaWorkspace {
    * has ended or stopped in break mode.
    */
   async runSub(): Promise<void> {
-    if (!this.vdb || this.ide.mode === 'run') return;
+    if (!this.vdb) return;
+    if (this.ide.mode === 'run') {
+      // forms are open: the Sub runs in their program (same module state, Forms!, DoCmd)
+      const s = this.currentSession, target = this.runTarget();
+      if (!s || !target) return;
+      await this.run.applyEdits();
+      await s.runProcedure(target.module, target.proc).catch(e => this.o.onError?.(e));
+      return;
+    }
     if (this.ide.mode === 'break') { await this.run.start(false); return; }
     const entry = await this.entryOrExplain();
     if (!entry) return;
@@ -479,7 +522,7 @@ export class VbaWorkspace {
       {
         label: '&Run',
         items: [
-          { label: '&Run Sub', shortcut: 'F5', action: act('start'), enabled: () => hasDb() && mode() !== 'run' },
+          { label: '&Run Sub', shortcut: 'F5', action: act('start'), enabled: hasDb },
           { label: 'Brea&k', shortcut: 'Ctrl+Break', action: act('break'), enabled: () => mode() === 'run' },
           { label: 'R&eset', action: act('end'), enabled: () => mode() !== 'design' },
           { label: 'Re&start', shortcut: 'Shift+F5', action: act('restart'), enabled: () => mode() !== 'design' },

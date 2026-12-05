@@ -24,9 +24,10 @@ import { openDataEntry } from '../tableDesign/dataEntry';
 import { openTableWizard } from '../tableDesign/tableWizard';
 import { RecentFiles } from './recentFiles';
 import { QueryStore } from '../query/queryStore';
-import { runQuery } from '../query/queryRunner';
+import { runQuery, type RunUi } from '../query/queryRunner';
 import { createVibeTraders } from '../demo/vibeTraders';
-import { shellRunUi } from './queryUi';
+import { askParameter, shellRunUi } from './queryUi';
+import type { RunSession } from '@vb/run/session';
 import { openQueryDesign, type QueryDesign } from '../query/design/queryDesign';
 import { FormDesigns } from '../forms/design/formShell';
 import { FD_ICONS } from '../forms/design/formIcons';
@@ -83,6 +84,13 @@ export class Shell {
       onError: e => void this.showError(e),
       debug: { localsHost: this.layout.localsHost, watchHost: this.layout.watchHost, showPane: n => this.layout.setPaneVisible(n, true) },
       onFormCode: (form, code) => this.forms.codeChanged(form, code),
+      shell: {
+        openTable: name => this.open('table', name),
+        showResults: (title, sql, params, columns) => this.queryUi().showResults(title, sql, params, columns),
+        askParameter: name => askParameter(this.doc, name),
+        dataChanged: () => { for (const d of this.tableWindows.values()) void d.refresh().catch(e => this.showError(e)); },
+        quit: () => void this.exit(),
+      },
     });
     this.forms = new FormDesigns({
       mdiHost: this.layout.mdiHost, workspace: this.workspace,
@@ -94,7 +102,8 @@ export class Shell {
       openQuery: name => void this.openQueryDesign(name),
       showError: e => void this.showError(e),
     });
-    this.immediate = createImmediateWindow(this.layout.immediateHost, () => this.workspace.currentSession, () => this.workspace.ide.project,
+    // with no program running, a line starts one (CurrentDb, DoCmd, DLookup and the modules' functions work)
+    this.immediate = createImmediateWindow(this.layout.immediateHost, () => this.workspace.immediateTarget() as RunSession | null, () => this.workspace.ide.project,
       { beforeCommand: () => this.workspace.run.applyEdits() });   // Edit and Continue: edits apply before a command
     const showImmediate = this.immediate.show.bind(this.immediate);
     this.immediate.show = () => { this.layout.setPaneVisible('immediate', true); showImmediate(); };
@@ -442,13 +451,18 @@ export class Shell {
     await this.runSql(q.sql, q.name);
   }
 
-  /** Runs Jet SQL (a saved query's, or the Query Design view's) with the main window's dialogs. */
-  async runSql(sql: string, title: string): Promise<void> {
-    if (!this.vdb || !this.schema || !this.queries) return;
-    const ui = shellRunUi({
+  private queryUi(): RunUi {
+    if (!this.vdb || !this.schema) throw new Error('No database is open.');
+    return shellRunUi({
       doc: this.doc, mdiHost: this.layout.mdiHost, vdb: this.vdb, schema: this.schema, windows: this.queryResults,
       offset: () => this.tableWindows.size + this.designWindows.size + this.queryResults.size, onError: e => void this.showError(e),
     });
+  }
+
+  /** Runs Jet SQL (a saved query's, or the Query Design view's) with the main window's dialogs. */
+  async runSql(sql: string, title: string): Promise<void> {
+    if (!this.vdb || !this.schema || !this.queries) return;
+    const ui = this.queryUi();
     try {
       const outcome = await runQuery({ vdb: this.vdb, schema: this.schema, queries: this.queries }, sql, title, ui);
       if (outcome === 'done') {

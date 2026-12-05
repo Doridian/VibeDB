@@ -28,3 +28,6 @@
 .vfr-datasheet > * { flex: 1; min-height: 0; }
 .vfr-empty { padding: 8px; }
 .vfr .vb-ctl { position: absolute; }
+/* DoCmd.OpenForm ... acDialog: modal over the other windows of the MDI area. */
+.vfr-veil { position: absolute; inset: 0; z-index: 10000; background: transparent; }
+.mdi98.vfr-dialog { z-index: 10001 !important; }
