@@ -26,11 +26,35 @@ const DELETE = '<path d="M3 3l10 10M13 3L3 13" stroke="#c00000" stroke-width="2.
 const RUN = '<path d="M4 2v12l9-6z" fill="#008000" stroke="#004000"/>';
 const STOP = '<rect x="3" y="3" width="10" height="10" fill="#000080"/>';
 const IMMEDIATE = '<rect x="1" y="2" width="14" height="12" fill="#fff" stroke="#000"/><path d="M3 6l2 2-2 2M7 10h5" stroke="#000" fill="none"/>';
+const SAVE = '<rect x="1.5" y="1.5" width="13" height="13" fill="#000080" stroke="#000"/><rect x="4" y="2" width="8" height="5" fill="#fff"/>'
+  + '<rect x="4" y="10" width="8" height="4" fill="#c0c0c0"/><rect x="9" y="3" width="2" height="3" fill="#000080"/>';
+// sort: the letters A and Z stacked in the order of the sort, with an arrow beside them
+const LETTERS_AZ = '<path d="M1 7l2-6 2 6M1.8 5h2.4" fill="none" stroke="#000080"/><path d="M1 9h4l-4 6h4" fill="none" stroke="#800000"/>';
+const LETTERS_ZA = '<path d="M1 1h4l-4 6h4" fill="none" stroke="#800000"/><path d="M1 15l2-6 2 6M1.8 13h2.4" fill="none" stroke="#000080"/>';
+const ARROW_DOWN = '<path d="M11 1v11" stroke="#000"/><path d="M8 10l3 4 3-4z" fill="#000"/>';
+const FUNNEL = '<path d="M1 2h11l-4 5v6l-3 2V7z" fill="#ffff80" stroke="#000"/>';
+const SELECTION = '<rect x="9.5" y="9.5" width="6" height="5" fill="#000080" stroke="#000"/>';
+const EXCLUDE = '<path d="M10 9l5 5M15 9l-5 5" stroke="#c00000" stroke-width="2"/>';
+const FIND = '<circle cx="6" cy="6" r="4.5" fill="#c0ffff" stroke="#000"/><path d="M9.5 9.5l5 5" stroke="#000" stroke-width="2.5"/>';
+const STAR = '<path d="M7 2v10M2 7h10M3.5 3.5l7 7M10.5 3.5l-7 7" stroke="#000" stroke-width="1.5"/>';
+const NEW_RECORD = '<path d="M1 4l5 4-5 4z" fill="#000"/><path d="M11 3v8M7 7h8M8.2 4.2l5.6 5.6M13.8 4.2l-5.6 5.6" stroke="#000" stroke-width="1.3"/>';
+const DELETE_RECORD = '<rect x="1.5" y="4.5" width="13" height="7" fill="#000080" stroke="#000"/><path d="M5 5l6 6M11 5l-6 6" stroke="#ff4040" stroke-width="2"/>';
+
+/** The record selector glyphs of a datasheet: the current record, a record being edited, the new-record row. */
+export const SELECTOR = {
+  current: svg('<path d="M5 3l6 5-6 5z" fill="#000"/>'),
+  editing: svg('<path d="M3 13l1-3 7-7 2 2-7 7z" fill="#fff" stroke="#000"/><path d="M3 13l1-3 2 2z" fill="#000"/>'),
+  star: svg(`<g transform="translate(1 1)">${STAR}</g>`),
+};
 
 export const ICONS = {
   table: svg(TABLE), query: svg(QUERY), form: svg(FORM), report: svg(REPORT), module: svg(MODULE),
   newItem: svg(NEW_ITEM), wizard: svg(WIZARD), database: svg(DATABASE),
   open: svg(OPEN), design: svg(DESIGN), delete: svg(DELETE), run: svg(RUN), stop: svg(STOP), immediate: svg(IMMEDIATE),
+  save: svg(SAVE), sortAsc: svg(LETTERS_AZ + ARROW_DOWN), sortDesc: svg(LETTERS_ZA + ARROW_DOWN),
+  filterSelection: svg(FUNNEL + SELECTION), filterExclude: svg(FUNNEL + EXCLUDE),
+  removeFilter: svg(`${FUNNEL}<path d="M10 9l5 5M15 9l-5 5" stroke="#000" stroke-width="1.5"/>`), find: svg(FIND),
+  newRecord: svg(NEW_RECORD), deleteRecord: svg(DELETE_RECORD),
 };
 
 export const BIG_ICONS = {

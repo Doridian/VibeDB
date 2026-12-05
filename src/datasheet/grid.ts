@@ -1,0 +1,562 @@
+// The datasheet grid: a virtualised table (only the rows in view exist in the DOM), a record selector column, and one
+// editor that sits over the current cell and keeps the keyboard focus. In "select" mode the editor's text is all
+// selected and the arrow keys move between cells, so typing replaces the value; in "edit" mode (after typing, a click or
+// F2) the arrow keys move the caret. Changes collect in a record buffer that is saved when the record is left.
+
+import { h } from '@vb/ui98/dom';
+import { messageBox98, vbYes } from '@vb/ui98/dialogs';
+import type { DbValue } from '../backend/vdbApi';
+import { defaultFor, editText, validateField, validateRecord } from '../schema/fieldValues';
+import type { FieldDef } from '../schema/types';
+import { SELECTOR } from '../shell/icons';
+import type { DatasheetData } from './datasheetData';
+import { openLookupDropdown, type LookupDropdown } from './lookupDropdown';
+
+export const ROW_H = 18;
+const SEL_W = 20;
+/** The rows read around the visible ones, so short scrolls need no query. */
+const LOAD_BLOCK = 100;
+const MIN_COL_W = 24;
+const vbExclamation = 48, vbYesNo = 4, vbQuestion = 32;
+
+const NUMERIC = new Set(['number', 'currency', 'autonumber', 'datetime']);
+
+function defaultWidth(f: FieldDef): number {
+  const byType: Record<string, number> = {
+    text: Math.max(60, Math.min(160, (f.size ?? 50) * 3)), memo: 160, hyperlink: 140, number: 70, currency: 80,
+    datetime: 90, autonumber: 70, yesno: 50, ole: 110,
+  };
+  return Math.max(byType[f.type] ?? 90, (f.caption || f.name).length * 7 + 16);
+}
+
+export interface GridHost {
+  /** Something the toolbar or navigation bar shows changed (current record, count, dirty state ...). */
+  changed(): void;
+  error(e: unknown): void;
+  contextMenu(e: MouseEvent, where: 'cell' | 'header'): void;
+}
+
+export class DatasheetGrid {
+  readonly el: HTMLElement;
+  /** The current cell; `row` may be the record being added or the new-record row. */
+  cur = { row: 0, col: 0 };
+  /** The selected records (by row, inclusive), chosen with the record selectors. */
+  selection: { from: number; to: number } | null = null;
+  private mode: 'select' | 'edit' = 'select';
+  /** The record with unsaved changes, and the changes by field name. */
+  private bufferRow: number | null = null;
+  private buffer: Record<string, DbValue> = {};
+  /** The Default Values of the record being added (fixed when the new-record row is first entered). */
+  private newValues: DbValue[] | null = null;
+  private fieldStart = '';
+  private widths: number[] = [];
+  private readonly head: HTMLElement;
+  private readonly body: HTMLElement;
+  private readonly editor: HTMLTextAreaElement;
+  private readonly dropButton: HTMLElement;
+  private dropdown: LookupDropdown | null = null;
+  private queue: Promise<unknown> = Promise.resolve();
+  private loading = false;
+
+  constructor(private readonly doc: Document, private readonly data: DatasheetData, private readonly host: GridHost) {
+    this.head = h('div', { class: 'ds-head' });
+    this.editor = h('textarea', { class: 'ds-editor', rows: 1, wrap: 'off' });
+    this.dropButton = h('span', { class: 'ds-drop cb98-arrow', role: 'button', 'aria-label': 'Open list' }, h('span', { class: 'cb98-glyph' }));
+    this.body = h('div', { class: 'ds-body' }, this.editor, this.dropButton);
+    this.el = h('div', { class: 'ds-scroll', tabindex: '-1' }, this.head, this.body);
+    this.resetWidths();
+    this.el.addEventListener('scroll', () => this.render());
+    this.el.addEventListener('mousedown', e => this.onMouseDown(e));
+    this.el.addEventListener('contextmenu', e => this.onContextMenu(e));
+    this.editor.addEventListener('keydown', e => this.onKey(e));
+    this.editor.addEventListener('input', () => this.onInput());
+    this.dropButton.addEventListener('mousedown', e => { e.preventDefault(); e.stopPropagation(); this.toggleDropdown(); });
+  }
+
+  // -- state -----------------------------------------------------------------------------------------------------------
+
+  /** True while the record being added has changes (it then has a row, and the new-record row moves below it). */
+  private get adding(): boolean { return this.bufferRow !== null && this.bufferRow >= this.data.count; }
+  /** The index of the new-record row, or -1 for a read-only table. */
+  get newRow(): number { return this.data.readOnly ? -1 : this.data.count + (this.adding ? 1 : 0); }
+  /** All rows, the new-record row included. */
+  get rowCount(): number { return this.data.count + (this.adding ? 1 : 0) + (this.data.readOnly ? 0 : 1); }
+  get dirty(): boolean { return this.bufferRow !== null; }
+  get fields(): FieldDef[] { return this.data.fields; }
+
+  private resetWidths(): void {
+    const old = new Map(this.fields.map((f, i) => [f.name, this.widths[i]]));
+    this.widths = this.fields.map(f => old.get(f.name) ?? defaultWidth(f));
+  }
+
+  /** Runs `fn` after everything queued before it; failures go to the host. */
+  run<T>(fn: () => Promise<T>): Promise<T | undefined> {
+    const p = this.queue.then(fn).catch(e => { this.host.error(e); return undefined; });
+    this.queue = p;
+    return p;
+  }
+
+  /** The values of row `row` as shown (saved values with the buffer on top), or undefined while not read yet. */
+  values(row: number): DbValue[] | undefined {
+    // past the saved records: the record being added and the new-record row both show its Default Values
+    const base = row < this.data.count ? this.data.row(row) : this.newRecordValues();
+    if (!base || row !== this.bufferRow) return base;
+    return this.fields.map((f, i) => (f.name in this.buffer ? this.buffer[f.name] : base[i]));
+  }
+
+  private newRecordValues(): DbValue[] {
+    this.newValues ??= this.fields.map(f => defaultFor(f));
+    return this.newValues;
+  }
+
+  /** Numbers and dates line up on the right; a lookup shows the list's text, so it does not. */
+  private rightAligned(col: number): boolean {
+    return NUMERIC.has(this.fields[col]?.type ?? '') && !this.data.lookup(col);
+  }
+
+  private readOnlyCol(col: number): boolean {
+    const t = this.fields[col]?.type;
+    return this.data.readOnly || t === 'autonumber' || t === 'ole';
+  }
+
+  // -- rendering -------------------------------------------------------------------------------------------------------
+
+  private colLeft(col: number): number {
+    let x = SEL_W;
+    for (let i = 0; i < col; i++) x += this.widths[i];
+    return x;
+  }
+
+  private get totalWidth(): number { return this.widths.reduce((a, b) => a + b, SEL_W); }
+
+  private visibleRange(): [number, number] {
+    const height = this.el.clientHeight || 400;   // no layout (tests): as if 400 pixels high
+    const first = Math.max(0, Math.floor(this.el.scrollTop / ROW_H) - 2);
+    return [first, Math.min(this.rowCount, first + Math.ceil(height / ROW_H) + 4)];
+  }
+
+  /** Rows that fit in view (PgUp / PgDn). */
+  private get pageRows(): number { return Math.max(1, Math.floor(((this.el.clientHeight || 400) - ROW_H) / ROW_H)); }
+
+  /** Draws the header and the rows in view, and reads rows that are not in memory yet. */
+  render(): void {
+    this.renderHead();
+    this.body.style.height = `${this.rowCount * ROW_H}px`;
+    this.body.style.width = `${this.totalWidth}px`;
+    const [first, last] = this.visibleRange();
+    for (const r of [...this.body.querySelectorAll('.ds-row')]) r.remove();
+    let missing = false;
+    const rows: HTMLElement[] = [];
+    for (let r = first; r < last; r++) {
+      const v = this.values(r);
+      if (!v) missing = true;
+      rows.push(this.renderRow(r, v));
+    }
+    this.body.prepend(...rows);
+    this.placeEditor();
+    if (missing && !this.loading) void this.loadAround(first, last);
+  }
+
+  private async loadAround(first: number, last: number): Promise<void> {
+    this.loading = true;
+    try {
+      await this.data.load(Math.floor(first / LOAD_BLOCK) * LOAD_BLOCK, Math.ceil(last / LOAD_BLOCK) * LOAD_BLOCK);
+    } catch (e) {
+      this.host.error(e);
+      return;
+    } finally {
+      this.loading = false;
+    }
+    this.render();
+  }
+
+  private renderHead(): void {
+    const cells = this.fields.map((f, i) => {
+      const grip = h('span', { class: 'ds-resize' });
+      grip.addEventListener('mousedown', e => this.startResize(e, i));
+      return h('div', { class: `ds-hcell${i === this.cur.col ? ' current' : ''}`, 'data-col': String(i), style: { width: `${this.widths[i]}px` } },
+        h('span', { class: 'ds-htext' }, f.caption || f.name), grip);
+    });
+    this.head.replaceChildren(h('div', { class: 'ds-corner' }), ...cells);
+    this.head.style.width = `${this.totalWidth}px`;
+  }
+
+  private selectorGlyph(r: number): string {
+    if (r === this.cur.row) return r === this.bufferRow ? SELECTOR.editing : SELECTOR.current;
+    return r === this.newRow ? SELECTOR.star : '';
+  }
+
+  private renderRow(r: number, v: DbValue[] | undefined): HTMLElement {
+    const selected = this.selection && r >= this.selection.from && r <= this.selection.to;
+    const sel = h('div', { class: 'ds-sel', 'data-row': String(r) });
+    sel.innerHTML = this.selectorGlyph(r);
+    const row = h('div', { class: `ds-row${selected ? ' selected' : ''}${r === this.newRow ? ' ds-new' : ''}`, style: { top: `${r * ROW_H}px` } }, sel);
+    this.fields.forEach((f, c) => {
+      const cell = h('div', {
+        class: `ds-cell${this.rightAligned(c) ? ' ds-num' : ''}${r === this.cur.row && c === this.cur.col ? ' current' : ''}`,
+        'data-row': String(r), 'data-col': String(c), style: { width: `${this.widths[c]}px` },
+      });
+      if (v) this.fillCell(cell, r, c, v[c]);
+      row.append(cell);
+    });
+    return row;
+  }
+
+  private fillCell(cell: HTMLElement, r: number, c: number, v: DbValue): void {
+    const f = this.fields[c];
+    if (f.type === 'yesno') {
+      cell.classList.add('ds-check');
+      cell.append(h('input', { type: 'checkbox', checked: v !== null && Number(v) !== 0, tabindex: '-1', disabled: this.data.readOnly }));
+    } else if (f.type === 'autonumber' && v === null && r >= this.data.count) cell.textContent = '(AutoNumber)';
+    else cell.textContent = this.data.cellText(c, v);
+  }
+
+  /** Puts the editor over the current cell (the yes/no checkbox shows through it). */
+  private placeEditor(): void {
+    const { row, col } = this.cur;
+    const f = this.fields[col];
+    const ed = this.editor;
+    ed.style.top = `${row * ROW_H}px`;
+    ed.style.left = `${this.colLeft(col)}px`;
+    ed.style.width = `${this.widths[col]}px`;
+    ed.classList.toggle('ds-num', this.rightAligned(col));
+    ed.classList.toggle('ds-hidden', !f || f.type === 'yesno');
+    const lookup = f && !this.readOnlyCol(col) && this.data.lookup(col);
+    this.dropButton.style.display = lookup ? '' : 'none';
+    if (lookup) {
+      this.dropButton.style.top = `${row * ROW_H}px`;
+      this.dropButton.style.left = `${this.colLeft(col) + this.widths[col] - 16}px`;
+    }
+  }
+
+  /** The text the editor starts with in the current cell. */
+  private startText(): string {
+    const { row, col } = this.cur;
+    const f = this.fields[col];
+    const v = this.values(row)?.[col] ?? null;
+    if (!f || f.type === 'yesno') return '';
+    if (f.type === 'autonumber') return v === null ? (row >= this.data.count ? '(AutoNumber)' : '') : String(v);
+    if (f.type === 'ole' || this.data.lookup(col)) return this.data.cellText(col, v);
+    return editText(f, v);
+  }
+
+  /** Fills the editor for the current cell, in select mode. */
+  private loadEditor(): void {
+    this.fieldStart = this.startText();
+    this.editor.value = this.fieldStart;
+    // a Yes/No cell changes with the space bar or a click only
+    this.editor.readOnly = this.readOnlyCol(this.cur.col) || this.fields[this.cur.col]?.type === 'yesno';
+    this.mode = 'select';
+    this.editor.select();
+  }
+
+  focus(): void { this.editor.focus({ preventScroll: true }); }
+
+  private scrollIntoView(): void {
+    const { row, col } = this.cur;
+    const top = row * ROW_H, el = this.el, headH = ROW_H;
+    if (top < el.scrollTop) el.scrollTop = top;
+    else if (el.clientHeight && top + ROW_H + headH > el.scrollTop + el.clientHeight) el.scrollTop = top + ROW_H + headH - el.clientHeight;
+    const left = this.colLeft(col), right = left + this.widths[col];
+    if (left - SEL_W < el.scrollLeft) el.scrollLeft = left - SEL_W;
+    else if (el.clientWidth && right > el.scrollLeft + el.clientWidth) el.scrollLeft = right - el.clientWidth;
+  }
+
+  // -- moving and saving -----------------------------------------------------------------------------------------------
+
+  private async message(prompt: string): Promise<void> {
+    await messageBox98(this.doc, { prompt, title: 'VibeDB', buttons: vbExclamation });
+    this.focus();
+  }
+
+  /** Takes the editor's text into the record buffer; false (after saying why) when it is not a valid value. */
+  async commitField(): Promise<boolean> {
+    this.dropdown?.close();
+    const text = this.editor.value;
+    if (text === this.fieldStart || this.readOnlyCol(this.cur.col)) return true;
+    const f = this.fields[this.cur.col];
+    const r = this.data.parseCell(this.cur.col, text);
+    if (!r.ok) { await this.message(r.error); return false; }
+    // Required is checked when the record is saved, so a field can be left empty for a moment
+    const problem = r.value === null ? null : validateField(f, r.value);
+    if (problem) { await this.message(problem); return false; }
+    this.setValue(this.cur.col, r.value);
+    this.fieldStart = text;
+    return true;
+  }
+
+  private setValue(col: number, v: DbValue): void {
+    if (this.bufferRow !== this.cur.row) { this.bufferRow = this.cur.row; this.buffer = {}; }
+    this.buffer[this.fields[col].name] = v;
+  }
+
+  /** Saves the record buffer; false (after saying why) when it could not be saved. */
+  async saveRecord(): Promise<boolean> {
+    const row = this.bufferRow;
+    if (row === null) return true;
+    const names = Object.keys(this.buffer);
+    if (!names.length) { this.discardRecord(); return true; }
+    const values = this.values(row)!;
+    const adding = row >= this.data.count;
+    for (const [i, f] of this.fields.entries()) {
+      if (this.readOnlyCol(i) || (!adding && !(f.name in this.buffer))) continue;
+      const problem = validateField(f, values[i]);
+      if (problem) { await this.message(problem); return false; }
+    }
+    const record = Object.fromEntries(this.fields.map((f, i) => [f.name, values[i]]));
+    const problem = validateRecord(this.data.def, record);
+    if (problem) { await this.message(problem); return false; }
+    try {
+      if (adding) {
+        await this.data.insert(Object.fromEntries(this.fields.filter((_, i) => !this.readOnlyCol(i)).map(f => [f.name, record[f.name]])));
+        this.newValues = null;
+      } else await this.data.update(row, this.buffer);
+    } catch (e) {
+      await this.message(this.data.errorText(e));
+      return false;
+    }
+    this.bufferRow = null;
+    this.buffer = {};
+    this.host.changed();
+    return true;
+  }
+
+  private discardRecord(): void {
+    if (this.adding) this.newValues = null;
+    this.bufferRow = null;
+    this.buffer = {};
+  }
+
+  /** Leaves the current record: its field and then the record are saved. */
+  async leaveRecord(): Promise<boolean> {
+    return await this.commitField() && await this.saveRecord();
+  }
+
+  /** Makes (row, col) the current cell, saving the field and, when the record changes, the record first. */
+  async go(row: number, col: number, o: { edit?: boolean; keepSelection?: boolean } = {}): Promise<boolean> {
+    row = Math.max(0, Math.min(this.rowCount - 1, row));
+    col = Math.max(0, Math.min(this.fields.length - 1, col));
+    if (!o.keepSelection) this.selection = null;
+    if (row !== this.cur.row || col !== this.cur.col) {
+      if (!await this.commitField()) return false;
+      if (row !== this.cur.row && !await this.saveRecord()) return false;
+      // saving or discarding a record being added can make the row count smaller
+      this.cur = { row: Math.max(0, Math.min(this.rowCount - 1, row)), col };
+      if (this.cur.row < this.data.count) await this.data.load(this.cur.row, this.cur.row + 1);
+      this.loadEditor();
+    }
+    if (o.edit) this.startEdit();
+    this.scrollIntoView();
+    this.render();
+    this.focus();
+    this.host.changed();
+    return true;
+  }
+
+  /** After the records were read again (sort, filter, refresh): to `row` (default the first record), buffer dropped. */
+  async reset(row = 0): Promise<void> {
+    this.discardRecord();
+    this.selection = null;
+    this.resetWidths();
+    this.cur = { row: Math.max(0, Math.min(this.rowCount - 1, row)), col: Math.min(this.cur.col, Math.max(0, this.fields.length - 1)) };
+    if (this.cur.row < this.data.count) await this.data.load(this.cur.row, this.cur.row + 1);
+    this.loadEditor();
+    this.scrollIntoView();
+    this.render();
+    this.host.changed();
+  }
+
+  private startEdit(): void {
+    if (this.editor.readOnly) return;
+    this.mode = 'edit';
+    const n = this.editor.value.length;
+    this.editor.setSelectionRange(n, n);
+  }
+
+  private onInput(): void {
+    this.mode = 'edit';
+    if (this.bufferRow !== this.cur.row) {
+      this.bufferRow = this.cur.row;
+      this.buffer = {};
+      this.render();   // the pencil, and the new-record row moves down when a record is being added
+      this.host.changed();
+    }
+  }
+
+  /** Esc: the first undoes the field, the next one (or the first, when the field is unchanged) the whole record. */
+  private undo(): void {
+    if (this.editor.value !== this.fieldStart) {
+      this.editor.value = this.fieldStart;
+      this.mode = 'select';
+      this.editor.select();
+      if (this.bufferRow === this.cur.row && !Object.keys(this.buffer).length) this.discardRecord();
+    } else if (this.bufferRow !== null) {
+      this.discardRecord();
+      this.cur.row = Math.min(this.cur.row, this.rowCount - 1);
+      this.loadEditor();
+    }
+    this.render();
+    this.host.changed();
+  }
+
+  private toggleCheck(): void {
+    const { row, col } = this.cur;
+    if (this.fields[col]?.type !== 'yesno' || this.data.readOnly) return;
+    const v = this.values(row)?.[col] ?? 0;
+    this.setValue(col, v !== null && Number(v) !== 0 ? 0 : 1);
+    this.render();
+    this.host.changed();
+  }
+
+  // -- deleting --------------------------------------------------------------------------------------------------------
+
+  /** Deletes the selected records (or the current one) after asking. */
+  async deleteRecords(): Promise<void> {
+    if (this.data.readOnly) return;
+    const sel = this.selection ?? { from: this.cur.row, to: this.cur.row };
+    const to = Math.min(sel.to, this.data.count - 1);
+    if (this.bufferRow !== null && this.bufferRow >= sel.from && this.bufferRow <= sel.to) this.discardRecord();
+    else if (!await this.leaveRecord()) return;
+    const n = to - sel.from + 1;
+    if (n <= 0) { await this.reset(this.cur.row); return; }
+    const answer = await messageBox98(this.doc, {
+      prompt: `You are about to delete ${n} record(s).\n\nIf you click Yes, you won't be able to undo this Delete operation.\nAre you sure you want to delete these records?`,
+      title: 'VibeDB', buttons: vbYesNo | vbQuestion,
+    });
+    this.focus();
+    if (answer !== vbYes) return;
+    try {
+      await this.data.remove(sel.from, to + 1);
+    } catch (e) {
+      await this.message(this.data.errorText(e));
+    }
+    await this.reset(sel.from);
+  }
+
+  // -- keyboard --------------------------------------------------------------------------------------------------------
+
+  private onKey(e: KeyboardEvent): void {
+    const last = this.fields.length - 1;
+    const edit = this.mode === 'edit';
+    // targets are worked out when the move runs: keys pressed while an earlier move is still saving add up
+    const go = (to: (row: number, col: number) => [number, number]) => {
+      e.preventDefault();
+      void this.run(() => this.go(...to(this.cur.row, this.cur.col)));
+    };
+    const next = (dir: 1 | -1) => go((row, col) => {
+      if (dir === 1) return col < last ? [row, col + 1] : [row + 1, 0];
+      return col > 0 ? [row, col - 1] : row > 0 ? [row - 1, last] : [row, col];
+    });
+    const lastRecord = () => Math.max(0, this.rowCount - (this.data.readOnly ? 1 : 2));
+    if (this.dropdown && ['ArrowDown', 'ArrowUp', 'Enter'].includes(e.key)) {
+      e.preventDefault();
+      if (e.key === 'Enter') this.dropdown.pick(); else this.dropdown.move(e.key === 'ArrowDown' ? 1 : -1);
+      return;
+    }
+    switch (e.key) {
+      case 'Tab': next(e.shiftKey ? -1 : 1); return;
+      case 'Enter':
+        if (e.ctrlKey && this.fields[this.cur.col]?.type === 'memo' && !this.editor.readOnly) {
+          e.preventDefault();
+          this.editor.setRangeText('\n', this.editor.selectionStart, this.editor.selectionEnd, 'end');
+          this.onInput();
+        } else if (e.shiftKey) { e.preventDefault(); void this.run(async () => { await this.leaveRecord(); this.render(); }); }
+        else next(1);
+        return;
+      case 'ArrowDown':
+        if (e.altKey) { e.preventDefault(); this.toggleDropdown(); return; }
+        go((row, col) => [row + 1, col]); return;
+      case 'ArrowUp': go((row, col) => [row - 1, col]); return;
+      case 'PageDown': go((row, col) => [row + this.pageRows, col]); return;
+      case 'PageUp': go((row, col) => [row - this.pageRows, col]); return;
+      case 'ArrowRight': if (!edit) next(1); return;
+      case 'ArrowLeft': if (!edit) next(-1); return;
+      case 'Home':
+        if (e.ctrlKey) go(() => [0, 0]); else if (!edit) go(row => [row, 0]);
+        return;
+      case 'End':
+        if (e.ctrlKey) go(() => [lastRecord(), last]); else if (!edit) go(row => [row, last]);
+        return;
+      case 'F2':
+        e.preventDefault();
+        if (edit) { this.mode = 'select'; this.editor.select(); } else this.startEdit();
+        return;
+      case 'F4': e.preventDefault(); this.toggleDropdown(); return;
+      case 'Escape': e.preventDefault(); this.undo(); return;
+      case 'Delete':
+        if (this.selection) { e.preventDefault(); void this.run(() => this.deleteRecords()); }
+        return;
+      case ' ':
+        if (e.shiftKey && !edit) { e.preventDefault(); this.selection = { from: this.cur.row, to: this.cur.row }; this.render(); return; }
+        if (this.fields[this.cur.col]?.type === 'yesno') { e.preventDefault(); this.toggleCheck(); }
+    }
+  }
+
+  private toggleDropdown(): void {
+    if (this.dropdown) { this.dropdown.close(); return; }
+    const l = this.data.lookup(this.cur.col);
+    if (!l || this.readOnlyCol(this.cur.col)) return;
+    this.dropdown = openLookupDropdown(this.editor, l, this.editor.value, text => {
+      this.editor.value = text;
+      this.onInput();
+      this.editor.select();
+    }, () => { this.dropdown = null; });
+  }
+
+  // -- mouse -----------------------------------------------------------------------------------------------------------
+
+  /** The cell or record selector under a mouse event. */
+  private hit(e: MouseEvent): { row: number; col: number | null; header: boolean } | null {
+    const t = (e.target as Element).closest<HTMLElement>('[data-row], [data-col]');
+    if (!t || !this.el.contains(t)) return null;
+    const header = !!t.closest('.ds-head');
+    return { row: header ? this.cur.row : Number(t.dataset.row), col: t.dataset.col === undefined ? null : Number(t.dataset.col), header };
+  }
+
+  private onMouseDown(e: MouseEvent): void {
+    if (e.target === this.editor) return;
+    const at = this.hit(e);
+    if (!at) { e.preventDefault(); this.focus(); return; }
+    e.preventDefault();
+    if (e.button !== 0) return;
+    if (at.col === null) {   // a record selector: selects records (Shift: a range from the current one)
+      const anchor = this.selection && e.shiftKey ? (this.selection.from === this.cur.row ? this.selection.from : this.selection.to) : at.row;
+      void this.run(async () => {
+        if (await this.go(at.row, this.cur.col)) {
+          this.selection = { from: Math.min(anchor, at.row), to: Math.max(anchor, at.row) };
+          this.render();
+        }
+      });
+      return;
+    }
+    const isCheck = (e.target as Element).matches('input[type=checkbox]');
+    void this.run(async () => {
+      if (!await this.go(at.row, at.col!, { edit: !at.header })) return;
+      if (isCheck) this.toggleCheck();
+    });
+  }
+
+  private onContextMenu(e: MouseEvent): void {
+    const at = this.hit(e);
+    e.preventDefault();
+    if (!at || at.col === null) return;
+    void this.run(async () => {
+      if (await this.go(at.row, at.col!)) this.host.contextMenu(e, at.header ? 'header' : 'cell');
+    });
+  }
+
+  private startResize(e: MouseEvent, col: number): void {
+    e.preventDefault();
+    e.stopPropagation();
+    const x0 = e.clientX, w0 = this.widths[col];
+    const move = (ev: MouseEvent) => { this.widths[col] = Math.max(MIN_COL_W, w0 + ev.clientX - x0); this.render(); };
+    const up = () => { this.doc.removeEventListener('mousemove', move, true); this.doc.removeEventListener('mouseup', up, true); };
+    this.doc.addEventListener('mousemove', move, true);
+    this.doc.addEventListener('mouseup', up, true);
+  }
+
+  /** The value of the current cell (saved value with the buffer on top). */
+  currentValue(): DbValue {
+    return this.values(this.cur.row)?.[this.cur.col] ?? null;
+  }
+}

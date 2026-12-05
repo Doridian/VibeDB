@@ -9,14 +9,14 @@ import { bindShortcuts, createMenubar, type MenuDef, type MenuItem } from '@vb/u
 import { createToolbar } from '@vb/ui98/toolbar';
 import { messageBox98, showDialog98 } from '@vb/ui98/dialogs';
 import { h } from '@vb/ui98/dom';
-import type { MdiWindow } from '@vb/ui98/mdiWindow';
 import { parseDbError, type VdbApi } from '../backend/vdbApi';
 import { VdbFile } from '../db/vdbFile';
 import { SchemaStore } from '../schema/schemaStore';
 import { VbaWorkspace, type Immediate } from '../vba/vbaWorkspace';
 import { DatabaseWindow, type Category, type CreateHow } from './databaseWindow';
 import { ICONS } from './icons';
-import { openTableView } from './tableView';
+import { openDatasheet, type Datasheet } from '../datasheet/datasheet';
+import { openTableDesign, type TableDesign } from '../tableDesign/tableDesign';
 import { RecentFiles } from './recentFiles';
 import './shell.css';
 
@@ -37,13 +37,16 @@ export class Shell {
   private vdb: VdbFile | null = null;
   private schema: SchemaStore | null = null;
   private dbWindow: DatabaseWindow | null = null;
-  private tableWindows = new Map<string, MdiWindow>();
+  private tableWindows = new Map<string, Datasheet>();
+  /** Open Table Design windows by lower-case table name ('' keys are new, unsaved tables). */
+  private designWindows = new Set<{ name: string; design: TableDesign }>();
   private immediate: Immediate;
   private menus: MenuDef[];
   private menubar: { refresh(): void };
   private toolbar: { refresh(): void };
   private status: HTMLElement;
   private recent = new RecentFiles();
+  private wasRunning = false;
   private readonly doc: Document;
 
   constructor(root: HTMLElement, private readonly backend: Backend, private readonly vdbApi: VdbApi) {
@@ -155,6 +158,9 @@ export class Shell {
   }
 
   private refreshUi(): void {
+    // a program may have changed tables: open datasheets re-read when it ends
+    if (this.wasRunning && !this.workspace.running) for (const d of this.tableWindows.values()) void d.refresh().catch(e => this.showError(e));
+    this.wasRunning = this.workspace?.running ?? false;
     this.menubar?.refresh();
     this.toolbar?.refresh();
     const title = this.vdb ? `${APP} - ${this.vdb.name}` : APP;
@@ -212,8 +218,10 @@ export class Shell {
     if (!this.vdb) return;
     const vdb = this.vdb;
     await this.workspace.unload();
-    for (const w of this.tableWindows.values()) w.close();
+    for (const d of this.tableWindows.values()) d.win.close();
     this.tableWindows.clear();
+    for (const d of this.designWindows) d.design.win.close();
+    this.designWindows.clear();
     this.dbWindow?.dispose();
     this.dbWindow = null;
     this.vdb = null;
@@ -246,12 +254,20 @@ export class Shell {
     if (cat === 'table') {
       const key = name.toLowerCase();
       const existing = this.tableWindows.get(key);
-      if (existing) { existing.activate(); return; }
+      if (existing) { existing.win.activate(); return; }
       try {
-        const w = await openTableView(this.layout.mdiHost, this.vdb, name, this.tableWindows.size);
-        this.tableWindows.set(key, w);
-        const prev = w.onClose;
-        w.onClose = () => { this.tableWindows.delete(key); return prev ? prev() : true; };
+        const ds = await openDatasheet({
+          mdiHost: this.layout.mdiHost, vdb: this.vdb, schema: this.schema!, table: name,
+          offset: this.tableWindows.size + this.designWindows.size, onError: e => void this.showError(e),
+        });
+        this.tableWindows.set(key, ds);
+        const prev = ds.win.onClose;
+        // the datasheet may refuse (it saves a dirty record first and closes itself afterwards)
+        ds.win.onClose = () => {
+          const ok = prev ? prev() : true;
+          if (ok !== false) this.tableWindows.delete(key);
+          return ok;
+        };
       } catch (e) {
         await this.showError(e);
       }
@@ -262,6 +278,7 @@ export class Shell {
 
   private async design(cat: Category, name: string): Promise<void> {
     if (cat === 'module') { this.workspace.openModule(name); return; }
+    if (cat === 'table') { await this.openDesign(name); return; }
     await this.notYet(COMING[cat]);
   }
 
@@ -276,7 +293,47 @@ export class Shell {
       this.showDatabaseWindowCategory('module');
       return;
     }
+    if (cat === 'table' && how === 'design') { await this.openDesign(null); return; }
     await this.notYet(how === 'wizard' ? `The ${cat} wizard` : COMING[cat]);
+  }
+
+  /** Table Design for `name` (null: a new table); a design window already open for it comes to the front. */
+  private async openDesign(name: string | null): Promise<void> {
+    if (!this.vdb || !this.schema) return;
+    const existing = name && [...this.designWindows].find(d => d.name.toLowerCase() === name.toLowerCase());
+    if (existing) { existing.design.win.activate(); return; }
+    try {
+      const entry = { name: name ?? '', design: null as unknown as TableDesign };
+      entry.design = await openTableDesign({
+        mdiHost: this.layout.mdiHost, schema: this.schema, vdb: this.vdb, table: name,
+        offset: this.tableWindows.size + this.designWindows.size,
+        onSaved: saved => {
+          // an open datasheet shows the old design: renamed tables close it, otherwise it re-reads
+          const old = entry.name && this.tableWindows.get(entry.name.toLowerCase());
+          if (old && entry.name.toLowerCase() !== saved.toLowerCase()) old.win.close();
+          else if (old) void old.refresh().catch(e => this.showError(e));
+          entry.name = saved;
+          this.showDatabaseWindowCategory('table');
+        },
+        openDatasheet: n => void this.open('table', n),
+        onError: e => void this.showError(e),
+      });
+      this.designWindows.add(entry);
+      const prev = entry.design.win.onClose;
+      entry.design.win.onClose = () => {
+        const ok = prev ? prev() : true;
+        if (ok !== false) this.designWindows.delete(entry);
+        return ok;
+      };
+    } catch (e) {
+      await this.showError(e);
+    }
+  }
+
+  private closeTableWindow(name: string): void {
+    if (!name) return;
+    this.tableWindows.get(name.toLowerCase())?.win.close();
+    for (const d of [...this.designWindows]) if (d.name.toLowerCase() === name.toLowerCase()) d.design.win.close();
   }
 
   private showDatabaseWindowCategory(cat: Category): void {
@@ -287,7 +344,7 @@ export class Shell {
     if (!this.vdb) return;
     if (cat === 'module') return this.workspace.deleteModule(name);
     if (cat === 'table') {
-      this.tableWindows.get(name.toLowerCase())?.close();
+      this.closeTableWindow(name);
       await this.schema!.drop(name);
       return;
     }
@@ -298,7 +355,7 @@ export class Shell {
     if (!this.vdb) return;
     if (cat === 'module') return this.workspace.renameModule(from, to);
     if (cat === 'table') {
-      this.tableWindows.get(from.toLowerCase())?.close();
+      this.closeTableWindow(from);
       await this.schema!.rename(from, to);
       return;
     }

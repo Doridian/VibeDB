@@ -40,16 +40,6 @@
 .dbw-list:not(:focus) .dbw-item.selected .dbw-label { background: #c0c0c0; color: #000; }
 .dbw-rename { height: 16px; padding: 0 2px; font: inherit; }
 
-/* -- read-only table view ---------------------------------------------------------------------------------------- */
-.ds { display: flex; flex-direction: column; padding: 0; }
-.ds-scroll { flex: 1; min-height: 0; overflow: auto; background: #fff; box-shadow: var(--w98-sunken); }
-.ds-table { border-collapse: collapse; white-space: nowrap; }
-.ds-table th { position: sticky; top: 0; background: var(--w98-face); box-shadow: var(--w98-raised); padding: 2px 6px; font-weight: normal; text-align: left; }
-.ds-table td { border: 1px solid #c0c0c0; padding: 1px 4px; max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
-.ds-table .ds-sel { width: 12px; min-width: 12px; padding: 0; background: var(--w98-face); box-shadow: var(--w98-raised); border: none; }
-.ds-table .ds-num { text-align: right; }
-.ds-nav { flex: none; padding: 2px 4px; }
-
 /* -- About ------------------------------------------------------------------------------------------------------- */
 .vdb-about { display: flex; flex-direction: column; gap: 4px; padding: 4px 8px; min-width: 260px; }
 .vdb-about-title { font-weight: bold; font-size: 14px; }

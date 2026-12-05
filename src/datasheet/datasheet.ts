@@ -1,0 +1,182 @@
+// The Datasheet view of a table: an MDI child with a toolbar (save, sort, filter by selection, find, new and delete
+// record), the grid, and the navigation bar at the bottom ("Record: |< < [ n ] > >| >* of N").
+
+import { createMdiWindow, type MdiWindow } from '@vb/ui98/mdiWindow';
+import { h } from '@vb/ui98/dom';
+import { createToolbar } from '@vb/ui98/toolbar';
+import { popupMenu, type PopupItem } from '@vb/ui98/popup';
+import type { VdbFile } from '../db/vdbFile';
+import type { SchemaStore } from '../schema/schemaStore';
+import { ICONS, iconUrl } from '../shell/icons';
+import { DatasheetData } from './datasheetData';
+import { DatasheetGrid } from './grid';
+import { showFindDialog } from './findDialog';
+import './datasheet.css';
+
+export interface DatasheetOptions { mdiHost: HTMLElement; vdb: VdbFile; schema: SchemaStore; table: string; offset: number; onError(e: unknown): void }
+export interface Datasheet {
+  win: MdiWindow;
+  refresh(): Promise<void>;
+  /** saves a dirty record; false when it could not (validation) */
+  commit(): Promise<boolean>;
+}
+
+interface Commands {
+  save(): void; sortAsc(): void; sortDesc(): void; filterSelection(): void; filterExclude(): void; removeFilter(): void;
+  find(): void; newRecord(): void; deleteRecord(): void;
+}
+
+export async function openDatasheet(o: DatasheetOptions): Promise<Datasheet> {
+  const data = await DatasheetData.open(o.vdb, o.schema, o.table);
+  const doc = o.mdiHost.ownerDocument;
+  const win = createMdiWindow(o.mdiHost, {
+    title: `${data.def.name} : Table`, icon: iconUrl(ICONS.table), x: 40 + o.offset * 22, y: 40 + o.offset * 22, width: 560, height: 320, resizable: true,
+  });
+  let toolbar: { refresh(): void } = { refresh() {} };
+  const nav = createNavBar();
+  const grid: DatasheetGrid = new DatasheetGrid(doc, data, {
+    changed: () => { nav.update(); toolbar.refresh(); },
+    error: e => o.onError(e),
+    contextMenu: (e, where) => showContextMenu(e, where),
+  });
+
+  /** Saves the current record, then changes the sort or filter and reads the records again. */
+  const requery = (change: () => Promise<void>) => void grid.run(async () => {
+    if (!await grid.leaveRecord()) return;
+    await change();
+    await grid.reset();
+  });
+  const field = () => grid.fields[grid.cur.col]?.name;
+  const onRecord = () => grid.cur.row < data.count;
+  const cmd: Commands = {
+    save: () => void grid.run(async () => { await grid.leaveRecord(); grid.render(); }),
+    sortAsc: () => requery(() => data.setSort({ field: field() })),
+    sortDesc: () => requery(() => data.setSort({ field: field(), descending: true })),
+    filterSelection: () => { const v = grid.currentValue(); requery(() => data.addFilter({ field: field(), value: v })); },
+    filterExclude: () => { const v = grid.currentValue(); requery(() => data.addFilter({ field: field(), value: v, exclude: true })); },
+    removeFilter: () => requery(() => data.removeFilterSort()),
+    find: () => void grid.run(() => find()),
+    newRecord: () => void grid.run(() => grid.go(grid.newRow, 0)),
+    deleteRecord: () => void grid.run(() => grid.deleteRecords()),
+  };
+  const writable = () => !data.readOnly;
+
+  const toolbarEl = h('div', { class: 'ds-toolbar' });
+  toolbar = createToolbar(toolbarEl, [
+    { icon: ICONS.save, title: 'Save Record (Shift+Enter)', action: cmd.save, enabled: () => grid.dirty },
+    { separator: true },
+    { icon: ICONS.sortAsc, title: 'Sort Ascending', action: cmd.sortAsc },
+    { icon: ICONS.sortDesc, title: 'Sort Descending', action: cmd.sortDesc },
+    { separator: true },
+    { icon: ICONS.filterSelection, title: 'Filter By Selection', action: cmd.filterSelection, enabled: onRecord },
+    { icon: ICONS.filterExclude, title: 'Filter Excluding Selection', action: cmd.filterExclude, enabled: onRecord },
+    { icon: ICONS.removeFilter, title: 'Remove Filter/Sort', action: cmd.removeFilter, enabled: () => data.filtered || data.sort !== null },
+    { separator: true },
+    { icon: ICONS.find, title: 'Find (Ctrl+F)', action: cmd.find },
+    { separator: true },
+    { icon: ICONS.newRecord, title: 'New Record', action: cmd.newRecord, enabled: writable },
+    { icon: ICONS.deleteRecord, title: 'Delete Record', action: cmd.deleteRecord, enabled: () => writable() && onRecord() },
+  ]);
+
+  function showContextMenu(e: MouseEvent, where: 'cell' | 'header'): void {
+    const items: PopupItem[] = [
+      { label: 'Sort &Ascending', action: cmd.sortAsc },
+      { label: 'Sort &Descending', action: cmd.sortDesc },
+    ];
+    if (where === 'cell') {
+      items.push({ separator: true },
+        { label: 'Filter By &Selection', action: cmd.filterSelection, enabled: onRecord },
+        { label: 'Filter E&xcluding Selection', action: cmd.filterExclude, enabled: onRecord });
+    }
+    items.push({ label: '&Remove Filter/Sort', action: cmd.removeFilter, enabled: () => data.filtered || data.sort !== null },
+      { separator: true }, { label: '&Find...', shortcut: 'Ctrl+F', action: cmd.find });
+    if (where === 'cell') items.push({ separator: true }, { label: 'De&lete Record', action: cmd.deleteRecord, enabled: () => writable() && onRecord() });
+    popupMenu(doc, e.clientX, e.clientY, items);
+  }
+
+  async function find(): Promise<void> {
+    if (!await grid.commitField()) return;
+    const f = grid.fields[grid.cur.col];
+    const initial = onRecord() ? data.cellText(grid.cur.col, grid.currentValue()) : '';
+    await showFindDialog(doc, f.caption || f.name, initial, async opt => {
+      const start = { row: Math.min(grid.cur.row, data.count - 1), col: grid.cur.col };
+      const hit = await data.find({ ...opt, field: opt.wholeTable ? null : grid.cur.col }, start);
+      return hit !== null && await grid.go(hit.row, hit.col);
+    });
+    grid.focus();
+  }
+
+  function createNavBar() {
+    const pos = h('input', { type: 'text', class: 'ds-nav-pos', 'aria-label': 'Current record' });
+    const count = h('span', { class: 'ds-nav-count' });
+    const btn = (label: string, title: string, to: () => number, col = () => grid.cur.col) => {
+      const b = h('button', { class: 'ds-nav-btn', title, onclick: () => void grid.run(() => grid.go(to(), col())) }, label);
+      b.addEventListener('mousedown', e => e.preventDefault());
+      return b;
+    };
+    const first = btn('|◀', 'First Record', () => 0);
+    const prev = btn('◀', 'Previous Record', () => grid.cur.row - 1);
+    const next = btn('▶', 'Next Record', () => grid.cur.row + 1);
+    const last = btn('▶|', 'Last Record', () => Math.max(0, data.count - 1));
+    const add = btn('▶✱', 'New Record', () => grid.newRow, () => 0);
+    pos.addEventListener('keydown', e => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const n = Number(pos.value);
+        if (Number.isInteger(n) && n >= 1) void grid.run(() => grid.go(Math.min(n, data.count) - 1, grid.cur.col));
+        else update();
+      } else if (e.key === 'Escape') { update(); grid.focus(); }
+    });
+    pos.addEventListener('blur', () => update());
+    const el = h('div', { class: 'ds-nav' }, h('span', { class: 'ds-nav-label' }, 'Record:'), first, prev, pos, next, last, add, count);
+    function update(): void {
+      const row = grid.cur.row;
+      pos.value = String(row + 1);
+      const records = grid.rowCount - (data.readOnly ? 0 : 1);
+      count.textContent = ` of ${records}${data.filtered ? ' (Filtered)' : ''}`;
+      first.disabled = prev.disabled = row <= 0;
+      next.disabled = row >= grid.rowCount - 1;
+      last.disabled = row >= records - 1;
+      add.disabled = data.readOnly;
+    }
+    return { el, update };
+  }
+
+  win.body.classList.add('ds');
+  win.body.append(toolbarEl, grid.el, nav.el);
+  win.body.addEventListener('keydown', e => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); cmd.find(); }
+  });
+  win.el.addEventListener('mdiactivate', () => grid.focus());
+  win.el.addEventListener('mdiresize', () => grid.render());
+
+  // closing saves the record being edited first, as leaving it would; a record that cannot be saved keeps the window open
+  let closing = false;
+  win.onClose = () => {
+    if (closing || !grid.dirty) return true;
+    void grid.run(async () => {
+      if (!await grid.leaveRecord()) return;
+      closing = true;
+      win.close();
+    });
+    return false;
+  };
+
+  await grid.reset();
+  win.activate();
+  grid.focus();
+
+  return {
+    win,
+    refresh: async () => {
+      await grid.run(async () => {
+        const key = data.keyOf(grid.cur.row);
+        await data.reload();
+        win.setTitle(`${data.def.name} : Table`);
+        const at = key ? data.indexOf(key) : -1;
+        await grid.reset(at >= 0 ? at : grid.cur.row);
+      });
+    },
+    commit: async () => (await grid.run(() => grid.leaveRecord())) ?? false,
+  };
+}

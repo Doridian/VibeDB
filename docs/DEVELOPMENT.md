@@ -36,8 +36,10 @@ src/
   backend/vdbApi.ts  the designer's database connections (vdb_* commands)
   db/vdbFile.ts      the .vdb container: system tables, object store, serialized transactions
   schema/            tables: data types and field properties (types.ts), SQL for them (ddl.ts), reading and rebuilding
-                     tables (schemaStore.ts)
-  shell/             main window, Database Window, icons, read-only table view
+                     tables (schemaStore.ts), values between database and user (fieldValues.ts)
+  tableDesign/       Table Design view: DOM-free model (designModel.ts), properties per type, save flow, window
+  datasheet/         Datasheet view: data layer (datasheetData.ts), virtualised grid, lookups, Find
+  shell/             main window, Database Window, icons
   vba/               AccessSession (RunSession + CurrentDb), the module workspace (code windows, Run Sub)
   dev/               browser harness (sql.js); not part of the production build
 src-tauri/           the Tauri crate; compiles VibeBasic's Rust modules in by #[path] and adds src/vdb.rs

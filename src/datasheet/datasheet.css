@@ -1,0 +1,60 @@
+/* -- Datasheet view ------------------------------------------------------------------------------------------------ */
+.mdi98-body.ds { display: flex; flex-direction: column; overflow: hidden; }
+.ds-toolbar { flex: none; padding: 1px 2px; }
+
+.ds-scroll {
+  position: relative; flex: 1; min-height: 0; overflow: auto; background: #fff; box-shadow: var(--w98-sunken); outline: none;
+  border: 2px solid transparent; /* room for the sunken frame */
+}
+.ds-head { position: sticky; top: 0; z-index: 3; display: flex; height: 18px; background: var(--w98-face); }
+.ds-hcell, .ds-corner {
+  position: relative; flex: none; box-sizing: border-box; height: 18px; padding: 1px 4px; overflow: hidden;
+  white-space: nowrap; text-overflow: ellipsis; box-shadow: inset -1px -1px #808080, inset 1px 1px #fff; background: var(--w98-face);
+  user-select: none; -webkit-user-select: none; cursor: default;
+}
+.ds-corner { position: sticky; left: 0; z-index: 1; width: 20px; }
+.ds-htext { display: block; overflow: hidden; text-overflow: ellipsis; }
+.ds-resize { position: absolute; top: 0; right: -3px; width: 6px; height: 100%; cursor: col-resize; z-index: 1; }
+
+.ds-body { position: relative; }
+.ds-row { position: absolute; left: 0; display: flex; height: 18px; }
+.ds-sel {
+  position: sticky; left: 0; z-index: 2; flex: none; box-sizing: border-box; width: 20px; height: 18px; background: var(--w98-face);
+  box-shadow: inset -1px -1px #808080, inset 1px 1px #fff; display: flex; align-items: center; justify-content: center;
+}
+.ds-sel svg { width: 12px; height: 12px; }
+.ds-cell {
+  flex: none; box-sizing: border-box; height: 18px; padding: 1px 3px; overflow: hidden; white-space: pre; text-overflow: ellipsis;
+  border-right: 1px solid #c0c0c0; border-bottom: 1px solid #c0c0c0; line-height: 15px; cursor: text;
+}
+.ds-num { text-align: right; }
+.ds-check { display: flex; align-items: center; justify-content: center; padding: 0; cursor: default; }
+.ds-check input { margin: 0; }
+.ds-new .ds-cell { color: #808080; }
+.ds-row.selected .ds-cell { background: var(--w98-title-from); color: #fff; }
+.ds-cell.current { outline: 1px dotted #000; outline-offset: -2px; }
+
+.ds-editor {
+  position: absolute; z-index: 1; box-sizing: border-box; height: 18px; margin: 0; padding: 1px 3px; border: 0;
+  border-right: 1px solid #c0c0c0; border-bottom: 1px solid #c0c0c0; resize: none; overflow: hidden; outline: none;
+  font: inherit; line-height: 15px; background: #fff; color: #000; white-space: pre; box-shadow: none;
+}
+.ds-editor::selection { background: var(--w98-title-from); color: #fff; }
+.ds-editor.ds-num { text-align: right; }
+.ds-editor.ds-hidden { opacity: 0; pointer-events: none; }
+.ds-drop.cb98-arrow { position: absolute; z-index: 2; box-sizing: border-box; width: 16px; height: 18px; margin: 0; display: flex; align-items: center; justify-content: center; }
+
+.ds-lk-list { box-sizing: border-box; max-height: 160px; overflow: auto; background: #fff; border: 1px solid #000; }
+.ds-lk-row { display: flex; white-space: nowrap; cursor: default; }
+.ds-lk-row.selected, .ds-lk-row:hover { background: var(--w98-title-from); color: #fff; }
+.ds-lk-cell { flex: none; box-sizing: border-box; min-width: 40px; padding: 1px 3px; overflow: hidden; text-overflow: ellipsis; }
+
+.ds-nav { flex: none; display: flex; align-items: center; gap: 1px; padding: 2px 2px 1px; white-space: nowrap; }
+.ds-nav-label { margin-right: 4px; }
+.ds-nav-btn { min-width: 0; min-height: 0; width: 22px; height: 18px; padding: 0; font-size: 9px; letter-spacing: -1px; }
+.ds-nav-pos { width: 48px; height: 18px; margin: 0 2px; padding: 0 3px; box-sizing: border-box; }
+.ds-nav-count { margin-left: 4px; }
+
+.ds-find { display: grid; grid-template-columns: auto 200px; gap: 6px 8px; align-items: center; padding: 4px; }
+.ds-find .cb98 { width: 100%; }
+.ds-find-case { display: flex; align-items: center; gap: 4px; }
