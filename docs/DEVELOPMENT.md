@@ -44,15 +44,19 @@ src/
   vba/               AccessSession (RunSession + CurrentDb), the module workspace (code windows, Run Sub)
   dev/               browser harness (sql.js); not part of the production build
 src-tauri/           the Tauri crate; compiles VibeBasic's Rust modules in by #[path] and adds src/vdb.rs
-vendor/vibebasic/    VibeBasic, pinned to a release tag; imported as `@vb/...`
+vendor/vibebasic/    VibeBasic (our fork's `vibedb` branch: a release tag plus our patches); imported as `@vb/...`
 ```
 
 ## Working with VibeBasic
 
-- Import its sources as `@vb/<path>` (alias in `vite.config.ts` and `tsconfig.json`). Never edit `vendor/`; changes go
-  upstream (see [UPSTREAM.md](UPSTREAM.md)).
-- Bumping it: `git -C vendor/vibebasic fetch --tags && git -C vendor/vibebasic checkout vX.Y.Z`, then run all three test
-  commands and compare `vendor/vibebasic/src-tauri/src/lib.rs` with ours: new commands must be registered in
+- Import its sources as `@vb/<path>` (alias in `vite.config.ts` and `tsconfig.json`).
+- `vendor/vibebasic` tracks our fork (`origin` = Doridian/VibeBasic, branch `vibedb`; `upstream` = Stigern/VibeBasic).
+  Patches are small, upstreamable commits on `vibedb` in VibeBasic's own style, with its tests green (run them inside the
+  submodule after `npm ci` there, e.g. `nix develop ../.. -c npx vitest run`, then delete its `node_modules` again so Vite
+  and tsc do not pick up a second copy of CodeMirror). Push `vibedb`, commit the submodule pointer here, and list the
+  change in [UPSTREAM.md](UPSTREAM.md).
+- Bumping it: rebase `vibedb` onto the new upstream tag (`git -C vendor/vibebasic fetch upstream --tags && git -C
+  vendor/vibebasic rebase vX.Y.Z`), then run all three test commands and compare `vendor/vibebasic/src-tauri/src/lib.rs` with ours: new commands must be registered in
   `src-tauri/src/lib.rs` and `src-tauri/src/app_commands.rs`.
 - **Tables**: SQLite's own schema is the truth for structure (columns, primary key, indexes, NOT NULL), so tables that SQL
   or a program changes show up as they are; `vdb_tabledefs` adds what SQLite cannot express. Declared types are chosen

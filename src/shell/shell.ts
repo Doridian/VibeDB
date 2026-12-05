@@ -72,8 +72,10 @@ export class Shell {
       immediate: () => this.immediate,
       onChange: () => this.refreshUi(),
       onError: e => void this.showError(e),
+      debug: { localsHost: this.layout.localsHost, watchHost: this.layout.watchHost, showPane: n => this.layout.setPaneVisible(n, true) },
     });
-    this.immediate = createImmediateWindow(this.layout.immediateHost, () => this.workspace.currentSession, () => this.workspace.ide.project);
+    this.immediate = createImmediateWindow(this.layout.immediateHost, () => this.workspace.currentSession, () => this.workspace.ide.project,
+      { beforeCommand: () => this.workspace.run.applyEdits() });   // Edit and Continue: edits apply before a command
     const showImmediate = this.immediate.show.bind(this.immediate);
     this.immediate.show = () => { this.layout.setPaneVisible('immediate', true); showImmediate(); };
 
@@ -81,15 +83,6 @@ export class Shell {
     this.menubar = createMenubar(this.layout.menubarHost, this.menus);
     const win = this.doc.defaultView ?? window;
     bindShortcuts(this.menus, win);
-    // Ctrl+G is the Immediate window everywhere, also in a code window, whose editor would take it as Find Next
-    win.addEventListener('keydown', e => {
-      if (e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && e.key.toLowerCase() === 'g') {
-        e.preventDefault();
-        e.stopPropagation();
-        this.immediate.show();
-        this.immediate.focus();
-      }
-    }, true);
     this.toolbar = createToolbar(this.layout.toolbarHost, [
       { icon: ICONS.newItem, title: 'New Database (Ctrl+N)', action: () => void this.newDatabase() },
       { icon: ICONS.open, title: 'Open Database (Ctrl+O)', action: () => void this.openDatabase() },
@@ -98,7 +91,7 @@ export class Shell {
       { icon: ICONS.module, title: 'New Module', action: () => void this.create('module', 'design'), enabled: () => !!this.vdb },
       { icon: REL_ICONS.window, title: 'Relationships', action: () => void this.showRelationships(), enabled: () => !!this.vdb },
       { separator: true },
-      { icon: ICONS.run, title: 'Run Sub (F5)', action: () => void this.workspace.run(), enabled: () => !!this.vdb && !this.workspace.running },
+      { icon: ICONS.run, title: 'Run Sub (F5)', action: () => void this.workspace.runSub(), enabled: () => !!this.vdb && this.workspace.mode !== 'run' },
       { icon: ICONS.stop, title: 'Reset', action: () => this.workspace.stop(), enabled: () => this.workspace.running },
       { icon: ICONS.immediate, title: 'Immediate Window (Ctrl+G)', action: () => { this.immediate.show(); this.immediate.focus(); } },
     ]);
@@ -138,6 +131,7 @@ export class Shell {
             action: () => { this.showDatabaseWindow(); void this.dbWindow?.show(c); }, enabled: hasDb,
           })) },
           { label: '&Immediate Window', shortcut: 'Ctrl+G', action: () => { this.immediate.show(); this.immediate.focus(); } },
+          ...this.workspace.debugViewItems(),
         ],
       },
       {
@@ -154,13 +148,7 @@ export class Shell {
         label: '&Tools',
         items: [{ label: '&Relationships...', action: () => void this.showRelationships(), enabled: hasDb }],
       },
-      {
-        label: '&Run',
-        items: [
-          { label: '&Run Sub', shortcut: 'F5', action: () => void this.workspace.run(), enabled: () => hasDb() && !this.workspace.running },
-          { label: 'R&eset', action: () => this.workspace.stop(), enabled: () => this.workspace.running },
-        ],
-      },
+      ...this.workspace.debugMenus(),
       {
         label: '&Window',
         items: [
@@ -182,7 +170,7 @@ export class Shell {
     this.toolbar?.refresh();
     const title = this.vdb ? `${APP} - ${this.vdb.name}` : APP;
     this.doc.title = title;
-    if (this.status) this.status.textContent = this.workspace.running ? 'Running...' : 'Ready';
+    if (this.status) this.status.textContent = ({ design: 'Ready', run: 'Running...', break: 'Break' } as const)[this.workspace.mode];
   }
 
   async showError(e: unknown): Promise<void> {

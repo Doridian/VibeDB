@@ -1,23 +1,28 @@
-// The code side of the open database: its standard modules in VibeBasic code windows, Run Sub, and the Immediate window.
+// The code side of the open database: its standard modules in VibeBasic code windows, Run Sub, the debugger and the
+// Immediate window.
 //
 // VibeBasic's code windows edit an IdeState's Project, so the workspace keeps one whose modules mirror the .vdb's module
 // objects (item id `mod:<object id>`). Edits land in that Project at once; `flush` writes the changed ones back to the file
-// (before a run, on Save, when the database closes, and every few seconds).
+// (before a run, on Save, when the database closes, and every few seconds). Runs go through VibeBasic's RunController
+// with an AccessSession, so break mode, stepping, breakpoints, watches and Edit and Continue work as in VibeBasic.
 
 import type { Backend } from '@vb/backend/backend';
 import { IdeState } from '@vb/ide/ideState';
-import { openCodeWindow, getCodeWindow, type CodeEnv } from '@vb/ide/codeWindow';
+import { openCodeWindow, getCodeWindow, registerCodeActions, type CodeEnv } from '@vb/ide/codeWindow';
+import { registerDebugActions, type CodeTarget } from '@vb/ide/debugWindows';
+import type { IdeActions } from '@vb/ide/menus';
+import { RunController, type RunEntry } from '@vb/ide/runController';
 import { newProject } from '@vb/model/controls';
 import { listProcedures } from '@vb/model/procedures';
 import type { ModuleDef, Project } from '@vb/model/types';
 import { InlineFormHost } from '@vb/run/inlineFormHost';
 import { messageBox98 } from '@vb/ui98/dialogs';
-import type { BreakInfo } from '@vb/lang/host';
+import type { MenuDef } from '@vb/ui98/menubar';
 import { nextName, type VdbFile } from '../db/vdbFile';
 import { AccessSession } from './accessSession';
 
-/** The text of a new module. VibeBasic has no `Option Compare Database`; Explicit is the sensible default. */
-export const NEW_MODULE_TEXT = 'Option Explicit\n\n';
+/** The text of a new module, as the classic database tools start one. */
+export const NEW_MODULE_TEXT = 'Option Compare Database\nOption Explicit\n\n';
 
 const AUTOSAVE_MS = 3000;
 
@@ -32,6 +37,8 @@ export interface WorkspaceOptions {
   onChange?: () => void;
   /** A database error while saving (shown to the user). */
   onError?: (e: unknown) => void;
+  /** The Locals and Watch panes (View > Locals Window / Watch Window); without them those windows are not available. */
+  debug?: { localsHost: HTMLElement; watchHost: HTMLElement; showPane(name: 'locals' | 'watch'): void };
 }
 
 function emptyProject(name: string): Project {
@@ -46,20 +53,53 @@ function emptyProject(name: string): Project {
 
 export class VbaWorkspace {
   readonly ide = new IdeState(emptyProject('VibeDB'));
+  /** The code window, debug and run commands (VibeBasic's action names: stepInto, toggleBreakpoint, addWatch ...). */
+  readonly actions: IdeActions = {};
+  readonly run: RunController;
   private vdb: VdbFile | null = null;
   /** The text last written to (or read from) the file, by item id. */
   private saved = new Map<string, string>();
-  private session: AccessSession | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
   private readonly env: CodeEnv;
+  /** Debug.Print showed the Immediate window in this run already. */
+  private printed = false;
 
   constructor(private readonly o: WorkspaceOptions) {
-    this.env = { mdiHost: o.mdiHost };
+    this.env = { mdiHost: o.mdiHost, actions: this.actions };
+    const doc = o.mdiHost.ownerDocument;
+    registerCodeActions(this.ide, this.actions, this.env);
+    const imm = () => o.immediate?.() ?? null;
+    this.run = new RunController(this.ide, () => new InlineFormHost(o.mdiHost, o.backend), id => openCodeWindow(this.ide, id, this.env), {
+      doc,
+      readFile: path => o.backend.readBinaryFile(path),
+      immediate: {
+        print: (t, nl) => {
+          const w = imm();
+          if (!w) return;
+          if (!this.printed) { this.printed = true; w.show(); }   // the output shows without hunting for the window
+          w.print(t, nl);
+        },
+        show: () => imm()?.show(),
+        focus: () => imm()?.focus(),
+      },
+      createSession: (p, host, cb) => {
+        const vdb = this.requireDb();
+        return new AccessSession(p, host, { ...cb, appName: vdb.name }, { dbPath: vdb.path, dbName: vdb.path });
+      },
+    });
+    if (o.debug) {
+      const tips = registerDebugActions(this.ide, this.actions, { ...o.debug, run: this.run, code: () => this.codeTarget(), doc });
+      this.env.dataTip = tips.dataTip;
+    }
+    this.registerRunActions();
+    this.ide.on('mode', () => o.onChange?.());
   }
 
-  get running(): boolean { return this.session !== null; }
+  /** A program is running or stopped in break mode. */
+  get running(): boolean { return this.ide.mode !== 'design'; }
+  get mode(): 'design' | 'run' | 'break' { return this.ide.mode; }
   /** The running program (the Immediate window evaluates in it), or null. */
-  get currentSession(): AccessSession | null { return this.session; }
+  get currentSession(): AccessSession | null { return this.run.session as AccessSession | null; }
   get database(): VdbFile | null { return this.vdb; }
   get modules(): readonly ModuleDef[] { return this.ide.project.modules; }
 
@@ -82,7 +122,7 @@ export class VbaWorkspace {
   async unload(): Promise<void> {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
-    this.stop();
+    if (this.running) await this.run.endAndWait();
     if (this.vdb) await this.flush().catch(e => this.o.onError?.(e));
     this.vdb = null;
     this.saved.clear();
@@ -158,61 +198,128 @@ export class VbaWorkspace {
 
   /**
    * Run Sub (F5): the procedure the cursor is in when a module's code window is active; otherwise `Main` of the first
-   * module that has one. The procedure must take no arguments. Resolves when the program has ended.
+   * module that has one. The procedure must take no arguments. In break mode it continues. Resolves when the program
+   * has ended or stopped in break mode.
    */
-  async run(): Promise<void> {
-    if (this.session || !this.vdb) return;
-    const target = this.runTarget();
-    const doc = this.o.mdiHost.ownerDocument;
-    if (!target) {
-      await messageBox98(doc, { prompt: 'Place the cursor inside a Sub without arguments, or add a Sub Main to a module.', title: 'VibeDB', buttons: 48 });
-      return;
-    }
-    await this.flush();
-    const vdb = this.vdb;
-    const host = new InlineFormHost(this.o.mdiHost, this.o.backend);
-    let ended!: () => void;
-    const done = new Promise<void>(r => { ended = r; });
-    let session: AccessSession;
-    let printed = false;
-    try {
-      session = new AccessSession(this.ide.project, host, {
-        debugPrint: (t, nl) => {
-          const imm = this.o.immediate?.();
-          if (!imm) return;
-          if (!printed) { printed = true; imm.show(); }   // the output shows without hunting for the window
-          imm.print(t, nl);
-        },
-        onBreak: info => this.onBreak(info),
-        onEnded: () => ended(),
-        readFile: path => this.o.backend.readBinaryFile(path),
-        appPath: vdb.path.replace(/[\\/][^\\/]*$/, ''),
-        appName: vdb.name,
-      }, { dbPath: vdb.path, dbName: vdb.path });
-    } catch (e) {
-      host.dispose?.();
-      await messageBox98(doc, { prompt: `Compile error:\n\n${e instanceof Error ? e.message : String(e)}`, title: 'VibeDB', buttons: 16 });
-      return;
-    }
-    this.session = session;
-    this.ide.setMode('run');
-    this.o.onChange?.();
-    try {
-      await session.runProcedure(target.module, target.proc);
-      await done;
-    } catch (e) {
-      session.end();
-      await messageBox98(doc, { prompt: `Could not run ${target.module}.${target.proc}:\n${e instanceof Error ? e.message : String(e)}`, title: 'VibeDB', buttons: 16 });
-    } finally {
-      this.session = null;
-      host.dispose?.();
-      this.ide.setMode('design');
-      this.o.onChange?.();
-    }
+  async runSub(): Promise<void> {
+    if (!this.vdb || this.ide.mode === 'run') return;
+    if (this.ide.mode === 'break') { await this.run.start(false); return; }
+    const entry = await this.entryOrExplain();
+    if (!entry) return;
+    // start resolves when the procedure returns, which waits for every break in it
+    const stopped = this.untilStopped();
+    await Promise.race([this.run.start(false, undefined, entry).then(() => { if (this.ide.mode === 'design') stopped.cancel(); }), stopped.done]);
+  }
+
+  /** Resolves once the program that is starting has ended or stopped in break mode. */
+  private untilStopped(): { done: Promise<void>; cancel(): void } {
+    let off = () => {}, resolve = () => {};
+    const done = new Promise<void>(r => { resolve = r; });
+    let ran = false;
+    off = this.ide.on('mode', () => {
+      const m = this.ide.mode;
+      if (m === 'run') ran = true;
+      if (m === 'break' || (m === 'design' && ran)) { off(); resolve(); }
+    });
+    return { done, cancel: () => { off(); resolve(); } };
   }
 
   /** Run > Reset: ends the running program. */
-  stop(): void { this.session?.end(); }
+  stop(): void { this.run.end(); }
+
+  /** The procedure a design-mode run starts with (saved modules first), or null after telling the user why there is none. */
+  private async entryOrExplain(): Promise<RunEntry | null> {
+    const target = this.runTarget();
+    if (!target) {
+      await messageBox98(this.o.mdiHost.ownerDocument, { prompt: 'Place the cursor inside a Sub without arguments, or add a Sub Main to a module.', title: 'VibeDB', buttons: 48 });
+      return null;
+    }
+    await this.flush().catch(e => this.o.onError?.(e));
+    this.printed = false;
+    return { moduleName: target.module, procName: target.proc };
+  }
+
+  /** Run and Debug menu commands that start a program begin at the Run Sub procedure. */
+  private registerRunActions(): void {
+    const a = this.actions, rc = this.run;
+    const design = () => this.ide.mode === 'design';
+    const startStep = (mode: 'into' | 'over' | 'out') => {
+      if (!design()) { rc.step(mode); return; }
+      if (mode === 'out' || !this.vdb) return;
+      void this.entryOrExplain().then(e => { if (e) rc.step('into', e); });
+    };
+    a.start = () => { void this.runSub(); };
+    a.break = () => rc.breakNow();
+    a.end = () => rc.end();
+    a.restart = () => { void rc.restart(); };
+    a.stepInto = () => startStep('into');
+    a.stepOver = () => startStep('over');
+    a.stepOut = () => startStep('out');
+    a.runToCursor = () => {
+      const c = this.codeTarget();
+      if (!c || this.ide.mode === 'run') return;
+      if (!design()) { rc.runToCursor(c.moduleName, c.line); return; }
+      void this.entryOrExplain().then(e => { if (e) rc.runToCursor(c.moduleName, c.line, e); });
+    };
+  }
+
+  private codeTarget(): CodeTarget | null {
+    const v = this.ide.activeView;
+    const m = v.kind === 'code' ? this.ide.project.modules.find(x => x.id === v.itemId) : undefined;
+    const w = m && getCodeWindow(this.ide, m.id);
+    return m && w ? { moduleName: m.name, line: w.getCursorLine(), selection: w.getSelection?.()?.text ?? null, exprAtCursor: w.exprAtCursor?.() ?? null } : null;
+  }
+
+  /** The Debug and Run menus of the code windows (the shell puts them in its menu bar). */
+  debugMenus(): MenuDef[] {
+    const a = this.actions;
+    const mode = () => this.ide.mode;
+    const hasDb = () => !!this.vdb;
+    const inCode = () => this.codeTarget() !== null;
+    const canStep = () => hasDb() && mode() !== 'run';
+    const act = (name: string) => () => { void a[name]?.(); };
+    return [
+      {
+        label: '&Debug',
+        items: [
+          { label: 'Step &Into', shortcut: 'F8', action: act('stepInto'), enabled: canStep },
+          { label: 'Step &Over', shortcut: 'Shift+F8', action: act('stepOver'), enabled: canStep },
+          { label: 'Step O&ut', shortcut: 'Ctrl+Shift+F8', action: act('stepOut'), enabled: () => mode() === 'break' },
+          { label: '&Run To Cursor', shortcut: 'Ctrl+F8', action: act('runToCursor'), enabled: () => canStep() && inCode() },
+          { separator: true, label: '' },
+          { label: '&Add Watch...', action: act('addWatch'), enabled: () => !!a.addWatch },
+          { label: '&Edit Watch...', shortcut: 'Ctrl+W', action: act('editWatch'), enabled: () => !!a.editWatch && (this.ide.project.watches?.length ?? 0) > 0 },
+          { label: '&Quick Watch...', shortcut: 'Shift+F9', action: act('quickWatch'), enabled: () => !!a.quickWatch && mode() === 'break' && inCode() },
+          { separator: true, label: '' },
+          { label: '&Toggle Breakpoint', shortcut: 'F9', action: act('toggleBreakpoint'), enabled: inCode },
+          { label: '&Clear All Breakpoints', shortcut: 'Ctrl+Shift+F9', action: act('clearAllBreakpoints'), enabled: () => this.ide.hasBreakpoints },
+          { separator: true, label: '' },
+          { label: 'Set &Next Statement', shortcut: 'Ctrl+F9', action: act('setNextStatement'), enabled: () => mode() === 'break' && inCode() },
+          { label: 'Show Ne&xt Statement', action: act('showNextStatement'), enabled: () => mode() === 'break' },
+        ],
+      },
+      {
+        label: '&Run',
+        items: [
+          { label: '&Run Sub', shortcut: 'F5', action: act('start'), enabled: () => hasDb() && mode() !== 'run' },
+          { label: 'Brea&k', shortcut: 'Ctrl+Break', action: act('break'), enabled: () => mode() === 'run' },
+          { label: 'R&eset', action: act('end'), enabled: () => mode() !== 'design' },
+          { label: 'Re&start', shortcut: 'Shift+F5', action: act('restart'), enabled: () => mode() !== 'design' },
+        ],
+      },
+    ];
+  }
+
+  /** View menu entries for the debug windows (empty without the panes). */
+  debugViewItems(): MenuDef['items'] {
+    const a = this.actions;
+    if (!a.viewLocals) return [];
+    return [
+      { label: 'Loc&als Window', action: () => { void a.viewLocals?.(); } },
+      { label: '&Watch Window', action: () => { void a.viewWatch?.(); } },
+      { label: 'Call Stac&k...', shortcut: 'Ctrl+L', action: () => { void a.viewCallStack?.(); }, enabled: () => this.ide.mode === 'break' },
+    ];
+  }
 
   private runTarget(): { module: string; proc: string } | null {
     const p = this.ide.project;
@@ -231,16 +338,6 @@ export class VbaWorkspace {
       if (listProcedures(m.code).some(x => x.kind === 'sub' && x.name.toLowerCase() === 'main')) return { module: m.name, proc: 'Main' };
     }
     return null;
-  }
-
-  /** An unhandled error's Debug button: show the line, then end (the full break mode comes with the debugger work). */
-  private async onBreak(info: BreakInfo): Promise<'continue' | 'end'> {
-    const m = this.byName(info.at.moduleName);
-    if (m) {
-      const win = openCodeWindow(this.ide, m.id, this.env);
-      win.gotoLine(info.at.line);
-    }
-    return 'end';
   }
 }
 
