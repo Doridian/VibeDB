@@ -1,7 +1,7 @@
 [package]
 name = "vibedb"
 version = "0.1.0"
-description = "VibeDB"
+description = "A desktop database builder with a Windows 98 look"
 authors = ["VibeDB"]
 license = "MIT"
 edition = "2024"

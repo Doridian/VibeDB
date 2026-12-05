@@ -1,0 +1,82 @@
+name: Release
+
+# Tag `vX.Y.Z` (see RELEASING.md) to build installers for Linux, Windows and macOS and attach them to a DRAFT GitHub Release.
+# A manual run (workflow_dispatch) builds the same bundles but only uploads them as workflow artifacts: no release is made.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write   # creating the draft release and uploading its assets
+
+jobs:
+  bundle:
+    name: Bundle (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-22.04
+            args: --bundles deb,appimage
+            rust-targets: ''
+          - name: Windows
+            os: windows-latest
+            args: --bundles nsis,msi
+            rust-targets: ''
+          - name: macOS
+            os: macos-latest
+            args: --target universal-apple-darwin --bundles dmg
+            rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: System libraries for Tauri (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libsoup-3.0-dev libssl-dev libayatana-appindicator3-dev patchelf pkg-config
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust-targets }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      - uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # --- Code signing: none yet. Uncomment and add the repository secrets to sign. ---
+          # macOS (Developer ID + notarization):
+          # APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}                  # base64 .p12
+          # APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          # APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          # APPLE_ID: ${{ secrets.APPLE_ID }}
+          # APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}                        # app-specific password
+          # APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # Windows: configure bundle.windows.signCommand / certificateThumbprint in tauri.conf.json and import the
+          # certificate in a step before this one (see https://v2.tauri.app/distribute/sign/windows/).
+          # Updater signatures (only when the updater plugin is added):
+          # TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          # TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          # Without a tag name (manual runs) the action only builds; the bundles come from the artifacts below.
+          tagName: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          releaseName: ${{ github.ref_type == 'tag' && format('VibeDB {0}', github.ref_name) || '' }}
+          releaseBody: 'Installers for Linux (.deb, .AppImage), Windows (.exe, .msi) and macOS (.dmg). These builds are not code-signed.'
+          releaseDraft: true
+          prerelease: false
+          args: ${{ matrix.args }}
+          uploadWorkflowArtifacts: true

@@ -1,52 +1,53 @@
 //! VibeDB: VibeBasic's backend modules, included by path from the vendored submodule, plus our own `vdb`.
+//! The vendored modules are allowed every clippy lint (`clippy::all`) so `cargo clippy -- -D warnings` checks our own code only.
 
 #[path = "../../vendor/vibebasic/src-tauri/src/ai.rs"]
-#[allow(dead_code)]
+#[allow(dead_code, clippy::all)]
 mod ai;
 #[path = "../../vendor/vibebasic/src-tauri/src/ai_lan.rs"]
-#[allow(dead_code)]
+#[allow(dead_code, clippy::all)]
 mod ai_lan;
 #[path = "../../vendor/vibebasic/src-tauri/src/tailscale.rs"]
-#[allow(dead_code)]
+#[allow(dead_code, clippy::all)]
 mod tailscale;
 #[path = "../../vendor/vibebasic/src-tauri/src/appinfo.rs"]
-#[allow(dead_code)]
+#[allow(dead_code, clippy::all)]
 mod appinfo;
 #[path = "../../vendor/vibebasic/src-tauri/src/ai_settings.rs"]
-#[allow(dead_code)]
+#[allow(dead_code, clippy::all)]
 mod ai_settings;
 #[path = "../../vendor/vibebasic/src-tauri/src/clipboard.rs"]
-#[allow(dead_code)]
+#[allow(dead_code, clippy::all)]
 mod clipboard;
 #[path = "../../vendor/vibebasic/src-tauri/src/comm.rs"]
-#[allow(dead_code)]
+#[allow(dead_code, clippy::all)]
 mod comm;
 #[path = "../../vendor/vibebasic/src-tauri/src/db.rs"]
-#[allow(dead_code)]
+#[allow(dead_code, clippy::all)]
 mod db;
 #[path = "../../vendor/vibebasic/src-tauri/src/files.rs"]
-#[allow(dead_code)]
+#[allow(dead_code, clippy::all)]
 mod files;
 #[path = "../../vendor/vibebasic/src-tauri/src/fileio.rs"]
-#[allow(dead_code)]
+#[allow(dead_code, clippy::all)]
 mod fileio;
 #[path = "../../vendor/vibebasic/src-tauri/src/inet.rs"]
-#[allow(dead_code)]
+#[allow(dead_code, clippy::all)]
 mod inet;
 #[path = "../../vendor/vibebasic/src-tauri/src/io_util.rs"]
-#[allow(dead_code)]
+#[allow(dead_code, clippy::all)]
 mod io_util;
 #[path = "../../vendor/vibebasic/src-tauri/src/media.rs"]
-#[allow(dead_code)]
+#[allow(dead_code, clippy::all)]
 mod media;
 #[path = "../../vendor/vibebasic/src-tauri/src/printing.rs"]
-#[allow(dead_code)]
+#[allow(dead_code, clippy::all)]
 mod printing;
 #[path = "../../vendor/vibebasic/src-tauri/src/sysinfo.rs"]
-#[allow(dead_code)]
+#[allow(dead_code, clippy::all)]
 mod sysinfo;
 #[path = "../../vendor/vibebasic/src-tauri/src/winsock.rs"]
-#[allow(dead_code)]
+#[allow(dead_code, clippy::all)]
 mod winsock;
 mod app_commands;
 mod embedded;
