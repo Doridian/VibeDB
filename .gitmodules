@@ -1,0 +1,3 @@
+[submodule "vendor/vibebasic"]
+	path = vendor/vibebasic
+	url = https://github.com/Stigern/VibeBasic.git
