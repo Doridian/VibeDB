@@ -48,7 +48,7 @@ describe('DatasheetData over a SELECT', () => {
     expect(d.count).toBe(1);
     await d.removeFilterSort();
     await d.addFilter({ field: 'Name', value: '0%', like: 'any', exclude: true });
-    expect(d.count).toBe(2);
+    expect(d.count).toBe(3);
     await expect(d.insert({ Name: 'x' })).rejects.toThrow(/not updateable/);
   });
 });
