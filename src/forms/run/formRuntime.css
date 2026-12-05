@@ -1,0 +1,30 @@
+@import '../../datasheet/datasheet.css';
+
+/* A form in Form view: header, the detail (scrolling), footer, navigation bar. */
+.vfr-body { display: flex; flex-direction: column; overflow: hidden; background: #c0c0c0; }
+.vfr { display: flex; flex-direction: column; flex: 1; min-height: 0; background: #c0c0c0; font: 11px 'MS Sans Serif', 'Microsoft Sans Serif', sans-serif; }
+.vfr-sub { position: absolute; inset: 0; }
+.vfr-section { position: relative; display: flex; flex: none; overflow: hidden; }
+.vfr-surface { position: relative; flex: none; overflow: hidden; }
+.vfr-scroll { position: relative; flex: 1; min-height: 0; overflow: auto; }
+.vfr-rows { position: relative; }
+.vfr-rows .vfr-detail { border-bottom: 1px solid #808080; box-sizing: border-box; }
+.vfr-selector {
+  flex: none; width: 16px; box-sizing: border-box; background: #c0c0c0;
+  border-right: 1px solid #808080; box-shadow: inset 1px 1px #fff, inset -1px -1px #808080;
+  background-repeat: no-repeat; background-position: center 4px;
+}
+.vfr-selector.vfr-current {
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='8' height='9'><path d='M2 0v9l5-4.5z' fill='black'/></svg>");
+}
+.vfr-selector.vfr-dirty {
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10' shape-rendering='crispEdges'><path d='M7 0l3 3-6 6H1V6z' fill='white' stroke='black'/><path d='M1 9l1-3 2 2z' fill='black'/></svg>");
+}
+.vfr-selector.vfr-new, .vfr-newrow .vfr-selector {
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'><path d='M4.5 0v9M0 4.5h9M1.3 1.3l6.4 6.4M7.7 1.3L1.3 7.7' stroke='black' stroke-width='1.3'/></svg>");
+}
+.vfr-nav { flex: none; }
+.vfr-datasheet { overflow: hidden; }
+.vfr-datasheet > * { flex: 1; min-height: 0; }
+.vfr-empty { padding: 8px; }
+.vfr .vb-ctl { position: absolute; }
