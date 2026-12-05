@@ -338,21 +338,26 @@ export class Shell {
       return;
     }
     if (cat === 'query') { await this.runSavedQuery(name); return; }
-    if (cat === 'form') { await this.openFormView(name); return; }
+    if (cat === 'form') { await this.openForm(name); return; }
     await this.notYet(COMING[cat]);
   }
 
-  /** The form runtime's `openForm(name)` (phase 6) when it is there; null until then. */
-  private formViewHook(): ((name: string) => unknown) | null {
-    const rt = (this as unknown as { openForm?: (name: string) => unknown }).openForm;
-    return typeof rt === 'function' ? (n: string) => rt.call(this, n) : null;
+  /**
+   * Opens form `name` in Form view (its Default View unless `opts.view` says otherwise). Used by the Database Window and
+   * Form Design's Form View button; later by DoCmd.OpenForm.
+   */
+  async openForm(name: string, opts?: import('../forms/run/formRuntime').OpenFormOptions): Promise<void> {
+    if (!this.vdb) return;
+    try {
+      await this.workspace.openForm(name, opts);
+    } catch (e) {
+      await this.showError(e);
+    }
   }
 
-  /** Opens a form in Form view, or says that Form view is not there yet. */
-  private async openFormView(name: string): Promise<void> {
-    const fv = this.formViewHook();
-    if (fv) { await fv(name); return; }
-    await messageBox98(this.doc, { prompt: 'Form view is not available yet.', title: APP, buttons: 64 });
+  /** Form Design's Form View button. */
+  private formViewHook(): (name: string) => unknown {
+    return (n: string) => this.openForm(n);
   }
 
   /** Insert > AutoForm: over the table or query selected in the Database Window, or one the user picks. */

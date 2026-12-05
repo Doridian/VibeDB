@@ -98,6 +98,8 @@ export class FormRuntime {
   readonly obj: FormObject;
   readonly props: FormProps;
   readonly moduleName: string;
+  /** The companion module with the calculated controls' functions. */
+  readonly calcModuleName: string;
   data: DatasheetData | null = null;
   cur = 0;
   dirty = false;
@@ -134,6 +136,7 @@ export class FormRuntime {
     private readonly host: { ctl: Ctl } | null = null, private readonly opts: OpenFormOptions = {}) {
     this.props = { ...def.props, events: { ...def.props.events } };
     this.moduleName = formModuleName(name);
+    this.calcModuleName = env.prepared(name)?.calcName ?? '';
     this.caption = this.props.Caption || name;
     this.view = opts.view ?? this.props.DefaultView;
     if (opts.dataMode === 'add') this.props.DataEntry = true;

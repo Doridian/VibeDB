@@ -21,7 +21,11 @@ import type { MenuDef } from '@vb/ui98/menubar';
 import { nextName, type VdbFile } from '../db/vdbFile';
 import { formModuleName, parseForm, serializeForm } from '../forms/formModel';
 import { ensureEventProc, NEW_FORM_MODULE } from '../forms/design/eventProcs';
-import { AccessSession } from './accessSession';
+import { AccessSession, type FormsContext } from './accessSession';
+import { ACCESS_HELPERS_MODULE, ACCESS_HELPERS_SOURCE, prepareFormModule, type PreparedModule } from '../forms/run/formModule';
+import type { OpenFormOptions } from '../forms/run/formRuntime';
+import { QueryStore } from '../query/queryStore';
+import { SchemaStore } from '../schema/schemaStore';
 
 /** The text of a new module, as the classic database tools start one. */
 export const NEW_MODULE_TEXT = 'Option Compare Database\nOption Explicit\n\n';
@@ -90,7 +94,8 @@ export class VbaWorkspace {
       },
       createSession: (p, host, cb) => {
         const vdb = this.requireDb();
-        return new AccessSession(p, host, { ...cb, appName: vdb.name }, { dbPath: vdb.path, dbName: vdb.path });
+        const forms = this.formsContext(vdb);
+        return new AccessSession(this.withFormModules(p, forms.prepared), host, { ...cb, appName: vdb.name }, { dbPath: vdb.path, dbName: vdb.path, forms });
       },
     });
     if (o.debug) {
@@ -128,6 +133,7 @@ export class VbaWorkspace {
   async unload(): Promise<void> {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    if (this.ide.mode === 'run') await this.currentSession?.closeForms().catch(() => {});
     if (this.running) await this.run.endAndWait();
     if (this.vdb) await this.flush().catch(e => this.o.onError?.(e));
     this.vdb = null;
@@ -285,6 +291,83 @@ export class VbaWorkspace {
     this.ide.emit('project');
     this.o.onChange?.();
   }
+
+  // -- forms --------------------------------------------------------------------------------------------------------
+
+  /** The forms' modules, read when a program starts (they are compiled with it). */
+  private preparedForms = new Map<string, PreparedModule>();
+  private startForm: { name: string; opts?: OpenFormOptions } | null = null;
+
+  private formsContext(vdb: VdbFile): FormsContext {
+    const schema = new SchemaStore(vdb);
+    const start = this.startForm ?? undefined;
+    this.startForm = null;
+    return {
+      vdb, schema, queries: new QueryStore(vdb, schema), mdiHost: this.o.mdiHost, prepared: this.preparedForms,
+      ...(start ? { startForm: start } : {}),
+      error: e => this.o.onError?.(e),
+    };
+  }
+
+  /** The project a run compiles: the forms' modules (with their calculated controls) and Nz added. */
+  private withFormModules(p: Project, prepared: Map<string, PreparedModule>): Project {
+    const names = new Set([...prepared.values()].map(m => m.name.toLowerCase()));
+    // a form module runs as a form module (its Me is the open form); the code window's item keeps its name, so
+    // breakpoints and Edit and Continue reach it
+    const forms = [
+      ...p.forms.filter(f => !names.has(f.name.toLowerCase())),
+      ...[...prepared.values()].flatMap(m => [
+        ...(m.source.trim() ? [{ id: `vdbform:${m.name}`, name: m.name, props: {}, controls: [], code: m.source }] : []),
+        ...(m.calcName ? [{ id: `vdbcalc:${m.name}`, name: m.calcName, props: {}, controls: [], code: m.calcSource }] : []),
+      ]),
+    ];
+    const modules = p.modules.filter(m => !names.has(m.name.toLowerCase()));
+    if (!modules.some(m => /^\s*(public\s+)?function\s+nz\b/im.test(m.code))) modules.push({ id: 'vdb:builtins', name: ACCESS_HELPERS_MODULE, code: ACCESS_HELPERS_SOURCE });
+    return { ...p, forms, modules };
+  }
+
+  private async loadFormModules(vdb: VdbFile): Promise<void> {
+    this.preparedForms = new Map();
+    for (const o of await vdb.objects('form')) {
+      try {
+        const def = parseForm(o.data);
+        const m = prepareFormModule(o.name, def, this.formModuleCode(o.name) ?? def.code);
+        if (m.source.trim() || m.calcName) this.preparedForms.set(o.name.toLowerCase(), m);
+      } catch { /* a form that cannot be read opens with an error later */ }
+    }
+  }
+
+  /**
+   * Opens a form in Form view. Forms run their code in the program: with no program running one starts (its modules and
+   * every form's module compiled), and it keeps running while a form is open. In break mode nothing opens.
+   */
+  async openForm(name: string, opts?: OpenFormOptions): Promise<void> {
+    const vdb = this.requireDb();
+    if (this.ide.mode === 'break') {
+      await messageBox98(this.o.mdiHost.ownerDocument, { prompt: 'The program is in break mode. Continue or reset it to open a form.', title: 'VibeDB', buttons: 48 });
+      return;
+    }
+    const s = this.currentSession;
+    if (this.ide.mode === 'run' && s) {
+      const obj = this.preparedForms.has(name.toLowerCase()) ? null : await vdb.getObject('form', name);
+      if (obj) {
+        const m = prepareFormModule(name, parseForm(obj.data));
+        if ((m.source.trim() && !s.program.hasModule(m.name)) || (m.calcName && !s.program.hasModule(m.calcName))) {
+          await messageBox98(this.o.mdiHost.ownerDocument, { prompt: `The form '${name}' was added after the open forms started; close them to run its code.`, title: 'VibeDB', buttons: 48 });
+        }
+      }
+      await s.openForm(name, opts);
+      return;
+    }
+    await this.flush().catch(e => this.o.onError?.(e));
+    await this.loadFormModules(vdb);
+    this.printed = false;
+    this.startForm = { name, opts };
+    await this.run.start(false);
+  }
+
+  /** The open forms of the running program. */
+  get openForms(): readonly import('../forms/run/formRuntime').FormRuntime[] { return this.currentSession?.openForms ?? []; }
 
   private requireDb(): VdbFile {
     if (!this.vdb) throw new Error('No database is open.');
