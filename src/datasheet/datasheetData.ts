@@ -83,6 +83,9 @@ export class DatasheetData {
   filters: FilterTerm[] = [];
   /** Filter By Form: the criteria per "Look for"/"Or" tab (empty: none). */
   formTabs: FormCriteria[] = [];
+  /** A form's own restriction and order (SQLite SQL over the table's columns): its Filter, its link to the main form, its
+   *  OrderBy. Applied before the datasheet's own filters and sort; set it, then `requery`. */
+  scope: { where?: { sql: string; params: DbValue[] }; orderBy?: string } = {};
   private identity: Identity = { cols: [], rowid: false };
   private lookups = new Map<number, LookupList>();
   /** The keys in order (keyed tables); a read-only table without keys has only a count. */
@@ -219,6 +222,7 @@ export class DatasheetData {
   private whereSql(): { sql: string; params: DbValue[] } {
     const parts: string[] = [];
     const params: DbValue[] = [];
+    if (this.scope.where) { parts.push(`(${this.scope.where.sql})`); params.push(...this.scope.where.params); }
     const form = this.formCondition();
     if (form) { parts.push(`(${form.sql})`); params.push(...form.params); }
     for (const t of this.filters) {
@@ -244,6 +248,7 @@ export class DatasheetData {
       const f = this.col(this.sort.field);
       parts.push(`${q(f.name)}${isText(f) ? ' COLLATE NOCASE' : ''}${this.sort.descending ? ' DESC' : ''}`);
     }
+    if (this.scope.orderBy) parts.push(this.scope.orderBy);
     // then the primary key (the order a table opens in), then the record key so the order is stable
     const pk = primaryKey(this.def);
     if (pk) parts.push(...pk.fields.map(x => q(x.name) + (x.descending ? ' DESC' : '')));
