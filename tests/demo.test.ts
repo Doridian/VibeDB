@@ -11,6 +11,8 @@ import { QueryStore } from '../src/query/queryStore';
 import { runQuery, type RunUi } from '../src/query/queryRunner';
 import { createVibeTraders } from '../src/demo/vibeTraders';
 import { NodeSqliteDb } from './support/nodeSqliteDb';
+import { DatasheetData } from '../src/datasheet/datasheetData';
+import { displayText } from '../src/schema/fieldValues';
 import { runVba } from './support/runVba';
 
 let dir: string, dbPath: string, vdb: VdbFile, schema: SchemaStore, queries: QueryStore;
@@ -91,6 +93,49 @@ describe('Vibe Traders', () => {
     expect((await vdb.query(slow)).rows[0][0]).toBeGreaterThan(0);
     expect(await runQuery({ vdb, schema, queries }, (await queries.get('Discontinue Slow Products'))!.sql, 'x', ui)).toBe('done');
     expect((await vdb.query(slow)).rows[0][0]).toBe(0);
+  });
+
+  it('shows query results with the formats of their fields', async () => {
+    const shown = async (name: string) => {
+      let d!: DatasheetData;
+      const ui: RunUi = {
+        askParameter: async () => null, confirm: async () => true,
+        showResults: async (title, sql, params, columns) => { d = await DatasheetData.open(vdb, schema, '', { title, sql, params, columns }); },
+      };
+      await runQuery({ vdb, schema, queries }, (await queries.get(name))!.sql, name, ui);
+      await d.load(0, 40);
+      const cell = (col: string) => {
+        const i = d.fields.findIndex(f => f.name === col);
+        const r = Array.from({ length: 40 }, (_, k) => d.row(k)).find(x => x && x[i] !== null);
+        return r ? displayText(d.fields[i], r[i]) : '';
+      };
+      return { d, cell };
+    };
+    const cat = await shown('Sales by Category');
+    expect(cat.cell('CategorySales')).toMatch(/^\$[\d,]+\.\d\d$/);
+    const ext = await shown('Order Details Extended');
+    expect(ext.cell('ExtendedPrice')).toMatch(/^\$[\d,]+\.\d\d$/);
+    expect(ext.cell('UnitPrice')).toMatch(/^\$[\d,]+\.\d\d$/);
+    expect(ext.cell('Discount')).toMatch(/^\d+(\.\d+)?%$/);   // the field's Percent format, through the saved query
+    expect(ext.d.fields.find(f => f.name === 'UnitPrice')!.caption).toBe('Unit Price');
+    const inv = await shown('Invoices');
+    expect(inv.cell('ExtendedPrice')).toMatch(/^\$/);
+    expect(inv.cell('Freight')).toMatch(/^\$/);
+    expect(inv.cell('OrderDate')).toMatch(/\d{4}/);
+    expect(inv.d.fields.find(f => f.name === 'Customer')!.caption).toBeUndefined();   // aliased: no caption
+    const xt = await shown('Quarterly Orders by Product');
+    expect(xt.cell('Qtr 1')).toMatch(/^\$/);
+  });
+
+  it('compares text without regard to case, as the classic engine does', async () => {
+    const run = async (jet: string) => (await vdb.query((await queries.prepare(jet)).translation.sql)).rows;
+    const exact = Number((await run("SELECT COUNT(*) FROM Customers WHERE Country = 'USA'"))[0][0]);
+    expect(exact).toBeGreaterThan(0);
+    expect((await run("SELECT COUNT(*) FROM Customers WHERE Country = 'usa'"))[0][0]).toBe(exact);
+    expect((await run("SELECT COUNT(*) FROM Customers WHERE Country IN ('usa', 'canada')"))[0][0]).toBeGreaterThanOrEqual(exact);
+    expect((await run("SELECT COUNT(*) FROM Customers WHERE Country BETWEEN 'usa' AND 'usb'"))[0][0]).toBe(exact);
+    const groups = await run('SELECT Country, COUNT(*) FROM Customers GROUP BY Country ORDER BY Country');
+    expect(groups.map(r => r[0])).toEqual([...groups.map(r => String(r[0]))].sort((a, b) => a.localeCompare(b, 'en')));
   });
 
   it('runs the utility module', async () => {

@@ -611,6 +611,97 @@ function sourceTables(ts: Tok[]): { table: string; alias: string }[] {
   return out;
 }
 
+/** One column of a SELECT list, as far as its origin can be told without running anything. */
+export interface SelectColumn {
+  /** The AS alias (none: the column keeps the field's own name and caption). */
+  alias?: string;
+  /** A plain field (possibly inside Sum/Min/Max/Avg/First/Last/Nz), with its table or alias when written. */
+  table?: string;
+  field?: string;
+  /** CCur(...) at the top: shows as Currency whatever is inside. */
+  currency?: boolean;
+  /** `*` or `Table.*`: the columns it stands for are not listed. */
+  star?: boolean;
+}
+
+export interface SelectInfo {
+  columns: SelectColumn[];
+  tables: { table: string; alias: string }[];
+  /** A crosstab's TRANSFORM aggregate (it makes every column after the row headings). */
+  value?: SelectColumn;
+}
+
+const PASS_THROUGH = new Set(['sum', 'min', 'max', 'avg', 'first', 'last', 'nz']);
+
+/** The origin of one select-list expression: a field, a CCur(...) or nothing in particular. */
+function columnOf(item: Tok[]): SelectColumn {
+  const out: SelectColumn = {};
+  let ts = item;
+  const asAt = findTop(ts, 0, t => isKw(t, 'as'));
+  if (asAt < ts.length && ts[asAt + 1]) { out.alias = ts[asAt + 1].v; ts = ts.slice(0, asAt); }
+  // Fn( ... ) wrappers: CCur makes Currency, aggregates pass the field through
+  for (;;) {
+    if (ts[0]?.k === 'id' && isOp(ts[1], '(') && closing(ts, 1) === ts.length - 1) {
+      const fn = lc(ts[0].v);
+      if (fn === 'ccur') { out.currency = true; ts = ts.slice(2, -1); continue; }
+      if (PASS_THROUGH.has(fn)) {
+        ts = ts.slice(2, -1);
+        if (fn === 'nz') ts = splitCommas(ts)[0] ?? ts;
+        continue;
+      }
+    } else if (isOp(ts[0], '(') && closing(ts, 0) === ts.length - 1) {
+      ts = ts.slice(1, -1);
+      continue;
+    }
+    break;
+  }
+  // a name: A, [A], A.B, A!B, A.*
+  const parts: string[] = [];
+  for (let i = 0; i < ts.length; i++) {
+    const t = ts[i];
+    const isName = (t.k === 'id' && !KEYWORDS.has(lc(t.v))) || t.k === 'br' || isOp(t, '*');
+    if (i % 2 === 0 && isName) parts.push(t.v);
+    else if (i % 2 === 1 && isOp(t, '.', '!')) continue;
+    else return out;
+  }
+  if (!parts.length || ts.length % 2 === 0) return out;
+  const last = parts[parts.length - 1];
+  if (parts.length > 1) out.table = parts[parts.length - 2];
+  if (last === '*') out.star = true; else out.field = last;
+  return out;
+}
+
+/** The select list and tables of a select, crosstab or union (its first member) query; null when it is not one or can't be read. */
+export function selectInfo(jet: string): SelectInfo | null {
+  try {
+    let ts = lex(jet);
+    while (ts.length && isOp(ts[ts.length - 1], ';')) ts = ts.slice(0, -1);
+    if (isKw(ts[0], 'parameters')) ts = ts.slice(findTop(ts, 1, t => isOp(t, ';')) + 1);
+    let value: SelectColumn | undefined;
+    if (lc(ts[0]?.v ?? '') === 'transform') {
+      const sel = findTop(ts, 1, t => isKw(t, 'select'));
+      const pivot = findTop(ts, sel, t => isKw(t, 'pivot'));
+      value = columnOf(ts.slice(1, sel));
+      ts = ts.slice(sel, pivot);
+    }
+    const u = findTop(ts, 0, t => isKw(t, 'union'));
+    if (u < ts.length) ts = ts.slice(0, u);
+    ts = unwrap(ts);
+    if (!isKw(ts[0], 'select')) return null;
+    let i = 1;
+    if (isKw(ts[i], 'distinct', 'distinctrow', 'all')) i++;
+    if (isKw(ts[i], 'top')) i += isKw(ts[i + 2], 'percent') ? 3 : 2;
+    const into = findTop(ts, i, t => isKw(t, 'into'));
+    const from = findTop(ts, i, t => isKw(t, 'from'));
+    const list = ts.slice(i, Math.min(into, from));
+    const rest = ts.slice(from + 1);
+    const end = findTop(rest, 0, t => isKw(t, 'where', 'group', 'order', 'having'));
+    return { columns: splitCommas(list).map(columnOf), tables: sourceTables(rest.slice(0, end)), value };
+  } catch {
+    return null;
+  }
+}
+
 /** Tokens without one pair of enclosing parentheses ("(SELECT ...)" as a UNION member). */
 function unwrap(ts: Tok[]): Tok[] {
   if (isOp(ts[0], '(') && closing(ts, 0) === ts.length - 1) return unwrap(ts.slice(1, -1));

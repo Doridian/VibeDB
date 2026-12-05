@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { queryTypeOf, renameInJet, translate } from '../src/query/jetSql';
+import { queryTypeOf, renameInJet, selectInfo, translate } from '../src/query/jetSql';
 
 const sql = (jet: string, params?: string[]) => translate(jet, { params }).sql;
 
@@ -84,5 +84,16 @@ describe('jetSql', () => {
       `SELECT [Country], Count(*) FROM [T] GROUP BY [Country] COLLATE NOCASE ORDER BY [Country] COLLATE NOCASE DESC, 2, [T].[Name] COLLATE NOCASE ASC`);
     // plain assignments and values stay as they are
     expect(sql("UPDATE T SET Country = 'usa'")).toBe(`UPDATE [T] SET [Country] = 'usa'`);
+  });
+
+  it('tells where select-list columns come from', () => {
+    const i = selectInfo('SELECT P.UnitPrice, [Order Details].Quantity AS Qty, CCur(Sum(X.Total)) AS T, Sum(Price), A * 2 AS Twice, C.* FROM Products AS P, [Order Details] WHERE 1 = 1')!;
+    expect(i.tables).toEqual([{ table: 'Products', alias: 'P' }, { table: 'Order Details', alias: 'Order Details' }]);
+    expect(i.columns).toEqual([
+      { table: 'P', field: 'UnitPrice' }, { table: 'Order Details', field: 'Quantity', alias: 'Qty' },
+      { currency: true, table: 'X', field: 'Total', alias: 'T' }, { field: 'Price' }, { alias: 'Twice' }, { table: 'C', star: true },
+    ]);
+    expect(selectInfo('TRANSFORM CCur(Sum(A)) SELECT B FROM T GROUP BY B PIVOT C')!.value).toEqual({ currency: true, field: 'A' });
+    expect(selectInfo('DELETE FROM T')).toBeNull();
   });
 });
