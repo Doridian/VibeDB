@@ -17,7 +17,7 @@ async function main(): Promise<void> {
     return;
   }
   const shell = new Shell(root, backend, new TauriVdbApi());
-  backend.onQuitRequested(() => { void shell.closeDatabase().finally(() => backend.quitApp()); });
+  backend.onQuitRequested(() => { void shell.closeDatabase().then(ok => (ok ? backend.quitApp() : undefined)); });
   await backend.showMainWindow();
   // `vibedb <file.vdb>` (the arguments joined with spaces, so a path with spaces works unquoted) or a path in the URL hash
   const arg = (await backend.commandLine?.().catch(() => '') ?? '').trim().replace(/^"(.*)"$/, '$1');

@@ -1,0 +1,9 @@
+.eb98 { width: 540px; }
+.eb98-box { display: block; width: 100%; box-sizing: border-box; height: 72px; resize: none; font-family: 'Courier New', monospace; font-size: 12px; user-select: text; }
+.eb98-ops { display: flex; gap: 2px; margin: 6px 0; }
+.eb98-op { min-width: 32px; padding: 0 4px; }
+.eb98-panes { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
+.eb98-pane { height: 170px; overflow: auto; background: #fff; box-shadow: inset -1px -1px #fff, inset 1px 1px grey, inset -2px -2px #dfdfdf, inset 2px 2px #0a0a0a; padding: 2px; box-sizing: border-box; }
+.eb98-row { padding: 1px 4px; cursor: default; white-space: nowrap; font-size: 11px; }
+.eb98-row.selected { background: #000080; color: #fff; }
+.eb98-twisty { display: inline-block; width: 12px; text-align: center; }

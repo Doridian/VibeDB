@@ -148,3 +148,16 @@ input[type=text].fd-inline { position: absolute; inset: 0; width: 100%; height: 
 .fw-row .cb98 { flex: 1; }
 .fw-title { flex: 1; }
 .fw-step { min-height: 200px; display: flex; flex-direction: column; gap: 6px; }
+
+.fd-prop-swatch { flex: none; width: 12px; height: 12px; margin: 2px 2px 0 3px; border: 1px solid #000; box-sizing: border-box; }
+.fd-prop-color .fd-prop-input { flex: 1; min-width: 0; }
+
+/* Tab Order / Page Order dialog */
+.od98 { display: flex; gap: 8px; flex-wrap: wrap; width: 380px; }
+.od98-col { flex: 1; min-width: 120px; }
+.od98-wide { flex: 2; }
+.od98-list { height: 170px; overflow: auto; background: #fff; box-shadow: inset -1px -1px #fff, inset 1px 1px grey, inset -2px -2px #dfdfdf, inset 2px 2px #0a0a0a; padding: 2px; box-sizing: border-box; }
+.od98-row { padding: 1px 4px; font-size: 11px; cursor: default; user-select: none; }
+.od98-row.selected { background: #000080; color: #fff; }
+.od98-hint { flex: 0 0 100%; font-size: 10px; color: #404040; }
+.fd-pick { display: block; width: 260px; margin-top: 6px; }

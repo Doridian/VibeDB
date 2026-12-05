@@ -5,7 +5,9 @@
 import type { FontValue } from '@vb/model/types';
 import { createMdiWindow, type MdiWindow } from '@vb/ui98/mdiWindow';
 import { h } from '@vb/ui98/dom';
-import { inputBox98, messageBox98, vbCancel, vbNo, vbYes } from '@vb/ui98/dialogs';
+import { inputBox98, messageBox98, showDialog98, vbCancel, vbNo, vbYes } from '@vb/ui98/dialogs';
+import { showColorDialog } from '@vb/ide/propertyEditors';
+import { expressionBuilder, type ExpressionContext } from '../../shell/expressionBuilder';
 import { popupMenu, type PopupItem } from '@vb/ui98/popup';
 import { nextName, validObjectName } from '../../db/vdbFile';
 import type { QuerySource } from '../../query/queryTypes';
@@ -16,14 +18,16 @@ import {
 } from '../formModel';
 import { controlBody, cssColor, px } from './controlView';
 import {
-  GRID, TWIPS_PER_PX, UndoStack, addControl, addFieldControls, alignControls, byId, copyControls, deleteControls,
-  growToFit, labelOf, moveControls, textWidth, moveSet, nudge, pasteControls, reorder, resizeRect, sizeControls, snap,
+  GRID, TWIPS_PER_PX, UndoStack, addControl, addFieldControls, alignControls, assignPages, autoTabOrder, byId, changeToTypes,
+  changeType, copyControls, deleteControls, deletePage, guessLinks, hiddenByPages, insertPage, setPageOrder, setTabOrder,
+  shownPage, tabOrderList, tabPages, TABBABLE, growToFit, labelOf, moveControls, textWidth, moveSet, nudge, pasteControls, reorder, resizeRect, sizeControls, snap,
   type AlignHow, type ControlClip, type DesignField, type Handle, type Rect, type SizeHow,
 } from './designOps';
 import { EVENT_SIGNATURES, SECTION_OBJECT, eventProcName } from './eventProcs';
 import { FD_ICONS } from './formIcons';
+import { orderDialog } from './orderDialog';
 import { FieldList, PropertySheet, Toolbox } from './palettes';
-import { writeProp, type PropDef, type Target } from './propertyDefs';
+import { builderOf, parseColor, propDefs, readProp, spaced, writeProp, type PropDef, type Target } from './propertyDefs';
 import './formDesign.css';
 
 const APP = 'VibeDB';
@@ -41,6 +45,8 @@ export interface FormDesignApi {
   load(name: string): Promise<string | null>;
   save(name: string, json: string): Promise<void>;
   formNames(): Promise<string[]>;
+  /** Relationships as [primary table, field, related table, field] (subform link guesses). */
+  relationships?(): Promise<[string, string, string, string][]>;
 }
 
 /** The form's module on the code side (src/vba/vbaWorkspace.ts). */
@@ -66,6 +72,10 @@ export interface FormDesignOptions {
   code?: FormCodeLink;
   /** Form View: true when the shell could open it (after a save). */
   formView?(name: string): boolean;
+  /** The Query Builder behind RecordSource / RowSource: Query Design on `sql`; the SQL applied, or null. */
+  queryBuilder?(sql: string): Promise<string | null>;
+  /** Opens a saved query in Query Design. */
+  openQuery?(name: string): void;
   onSaved(name: string): void;
   onError(e: unknown): void;
 }
@@ -76,6 +86,13 @@ export interface FormDesign {
   readonly dirty: boolean;
   readonly def: FormDef;
   save(): Promise<boolean>;
+  select(ids: string[], add?: boolean): void;
+  /** View > Tab Order. */
+  tabOrder(): Promise<void>;
+  /** The right-click menu for the current selection. */
+  contextItems(): PopupItem[];
+  /** Asks to save unsaved changes (Yes saves, No discards); false when the user cancelled or saving failed. */
+  confirmClose(): Promise<boolean>;
   /** The module was saved from a code window: the designer keeps that text. */
   codeChanged(code: string): void;
   /** The form was renamed in the Database Window. */
@@ -128,6 +145,8 @@ class FormDesignView implements FormDesign {
   private fields: DesignField[] = [];
   private sources: QuerySource[] = [];
   private pasteCount = 0;
+  /** The page each Tab Control shows in design (tab id → page id). */
+  private readonly activePage = new Map<string, string>();
   private readonly scroll: HTMLElement;
   private readonly canvas: HTMLElement;
   private readonly sectionEls = new Map<SectionKind, HTMLElement>();
@@ -160,6 +179,7 @@ class FormDesignView implements FormDesign {
       fieldNames: () => this.fields.map(f => f.name),
       write: (d, t) => this.writeProp(d, t),
       build: d => this.fire(this.buildEvent(d)),
+      buildProp: d => this.fire(this.buildProp(d)),
       refuse: m => messageBox98(this.doc, { prompt: m, title: APP, buttons: 48 }).then(() => undefined),
     });
     this.toolbox.show(true);
@@ -249,6 +269,12 @@ class FormDesignView implements FormDesign {
       this.render();
     }
     if (rsBefore !== this.def.props.RecordSource) await this.loadFields();
+    const t = this.target();
+    const sc = t.kind === 'controls' && t.ids.length === 1 ? byId(this.def, t.ids[0]) : undefined;
+    const m = d.name === 'SourceObject' ? /^(Form|Table|Query)\.(.+)$/i.exec(text.trim()) : null;
+    if (sc && m && sc.type === 'Subform' && !prop(sc, 'LinkMasterFields') && !prop(sc, 'LinkChildFields')) {
+      await this.setSubformSource(sc, (m[1][0].toUpperCase() + m[1].slice(1).toLowerCase()) as 'Form', m[2]);
+    }
     return null;
   }
 
@@ -264,7 +290,13 @@ class FormDesignView implements FormDesign {
 
   select(ids: string[], add = false): void {
     if (!add) this.sel.clear();
-    for (const id of ids) this.sel.add(id);
+    for (const id of ids) {
+      this.sel.add(id);
+      // selecting something on (or being) a page brings that page to the front
+      for (let c = byId(this.def, id); c; c = c.parentId ? byId(this.def, c.parentId) : undefined) {
+        if (c.type === 'Page' && c.parentId) this.activePage.set(c.parentId, c.id);
+      }
+    }
     if (this.sel.size) this.selSection = null;
     this.render();
   }
@@ -321,25 +353,30 @@ class FormDesignView implements FormDesign {
     const nodes: HTMLElement[] = [];
     if (this.showRuler) {
       const corner = h('div', { class: 'fd-corner', title: 'Form selector' }, h('span', { class: `fd-form-selector${this.target().kind === 'form' ? ' on' : ''}` }));
+      corner.addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); this.selectForm(); popupMenu(this.doc, e.clientX, e.clientY, this.contextItems()); });
       corner.addEventListener('mousedown', e => { e.stopPropagation(); this.selectForm(); this.scroll.focus({ preventScroll: true }); });
       nodes.push(h('div', { class: 'fd-hrow' }, corner, this.ruler('h', W)));
     }
     this.sectionEls.clear();
+    const hidden = hiddenByPages(this.def, this.activePage);
     for (const kind of SECTION_ORDER) {
       const s = section(this.def, kind);
       if (!s.enabled) continue;
       const bar = h('div', { class: `fd-bar${this.selSection === kind ? ' on' : ''}`, dataset: { section: kind } },
         h('span', { class: 'fd-bar-label' }, h('span', { class: 'fd-bar-glyph' }), SECTION_CAPTION[kind]));
+      bar.addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); this.selectSection(kind); popupMenu(this.doc, e.clientX, e.clientY, this.contextItems()); });
       bar.addEventListener('mousedown', e => { e.stopPropagation(); this.selectSection(kind); this.scroll.focus({ preventScroll: true }); });
       const H = px(s.height);
       const sec = h('div', { class: `fd-section${this.showGrid ? ' fd-grid' : ''}`, dataset: { section: kind }, style: { width: `${W}px`, height: `${H}px`, backgroundColor: cssColor(s.backColor, '#c0c0c0') } });
-      for (const c of this.def.controls) if (c.section === kind && c.type !== 'Page') sec.append(this.controlEl(c));
+      for (const c of this.def.controls) if (c.section === kind && c.type !== 'Page' && !hidden.has(c.id)) sec.append(this.controlEl(c));
       const sizerH = h('div', { class: 'fd-sizer-h', title: 'Drag to change the section height' });
       sizerH.addEventListener('mousedown', e => this.dragSectionHeight(e, kind));
       const sizerW = h('div', { class: 'fd-sizer-w', title: 'Drag to change the form width' });
       sizerW.addEventListener('mousedown', e => this.dragFormWidth(e));
       sec.append(sizerH, sizerW);
       sec.addEventListener('mousedown', e => this.onSectionDown(e, kind));
+      sec.addEventListener('contextmenu', e => this.onContextMenu(e, kind));
+      sec.addEventListener('vdb-drop', e => this.onObjectDrop(e as CustomEvent, kind));
       sec.addEventListener('dblclick', e => {
         const id = (e.target as HTMLElement).closest<HTMLElement>('.fd-ctl')?.dataset.id;
         const c = id ? byId(this.def, id) : undefined;
@@ -372,7 +409,7 @@ class FormDesignView implements FormDesign {
     el.style.width = `${Math.max(px(c.width), c.type === 'Line' ? 0 : 1)}px`;
     el.style.height = `${Math.max(px(c.height), c.type === 'Line' ? 0 : 1)}px`;
     if (prop(c, 'Visible') === false) el.classList.add('fd-hidden');
-    el.append(controlBody(c, this.def));
+    el.append(controlBody(c, this.def, c.type === 'TabControl' ? shownPage(this.def, c.id, this.activePage)?.id : undefined));
     const selected = this.sel.has(c.id);
     const partner = !selected && ((c.attachedTo && this.sel.has(c.attachedTo)) || [...this.sel].some(id => byId(this.def, id)?.attachedTo === c.id));
     if (selected) {
@@ -415,6 +452,8 @@ class FormDesignView implements FormDesign {
     this.scroll.focus({ preventScroll: true });
     const tool = this.toolbox.current;
     if (tool !== 'pointer') { this.drawControl(e, kind, tool); return; }
+    const tabEl = t.closest<HTMLElement>('.fd-tab');
+    if (tabEl?.dataset.page) { this.select([tabEl.dataset.page]); return; }
     const ctlEl = t.closest<HTMLElement>('.fd-ctl');
     const handle = t.closest<HTMLElement>('.fd-handle')?.dataset.handle as Handle | undefined;
     const id = ctlEl?.dataset.id;
@@ -458,6 +497,7 @@ class FormDesignView implements FormDesign {
       if (!moved) return;
       apply(dx, dy);
       this.dropIntoSection(ids, kind, ev);
+      assignPages(this.def, ids, this.activePage);
       growToFit(this.def, byId(this.def, lead.id)!.section);
       if (JSON.stringify(this.def) !== before) { this.undo.pushJson(before); this.markDirty(); }
       this.render();
@@ -513,7 +553,8 @@ class FormDesignView implements FormDesign {
     }, () => {
       band.remove();
       if (!moved) { this.selectSection(kind); return; }
-      const hit = this.def.controls.filter(c => c.section === kind && c.type !== 'Page' && intersects(rect, c)).map(c => c.id);
+      const hid = hiddenByPages(this.def, this.activePage);
+      const hit = this.def.controls.filter(c => c.section === kind && c.type !== 'Page' && !hid.has(c.id) && intersects(rect, c)).map(c => c.id);
       this.sel = new Set([...before, ...hit]);
       if (this.sel.size) this.selSection = null;
       this.render();
@@ -545,6 +586,7 @@ class FormDesignView implements FormDesign {
       const c = this.createControl(tool, kind, r, slant);
       this.toolbox.drawn();
       if (tool === 'Label') this.editCaption(c.id, true);
+      if (tool === 'Subform') this.fire(this.askSubform(c));
     });
   }
 
@@ -566,6 +608,7 @@ class FormDesignView implements FormDesign {
         const l = labelOf(this.def, c.id);
         if (l) l.props['Caption'] = `Option${c.props['OptionValue']}`;
       }
+      if (!group) assignPages(this.def, [c.id], this.activePage);
       if (type === 'TabControl') {
         for (let i = 0; i < 2; i++) {
           const name = nextControlName(this.def, 'Page');
@@ -667,6 +710,7 @@ class FormDesignView implements FormDesign {
     let made: FormControl[] = [];
     this.change(() => {
       made = addFieldControls(this.def, kind, fields, this.snapV(left), this.snapV(top));
+      assignPages(this.def, made.map(c => c.id), this.activePage);
       this.sel = new Set(made.filter(c => !c.attachedTo).map(c => c.id));
       this.selSection = null;
     });
@@ -687,7 +731,7 @@ class FormDesignView implements FormDesign {
     if (ctrl && k === 'x') return run(() => this.cut());
     if (ctrl && k === 'v') return run(() => this.paste());
     if (ctrl && k === 'd') return run(() => this.duplicate());
-    if (ctrl && k === 'a') return run(() => this.select(this.def.controls.filter(c => c.type !== 'Page').map(c => c.id)));
+    if (ctrl && k === 'a') return run(() => this.selectAll());
     if (e.key === 'F4') return run(() => this.toggleProperties());
     if (e.key === 'F7' && !ctrl) return run(() => this.fire(this.viewCode()));
     if (e.key === 'Delete' || e.key === 'Backspace') return run(() => this.deleteSelection());
@@ -703,9 +747,19 @@ class FormDesignView implements FormDesign {
     }
   }
 
+  private selectAll(): void {
+    const hid = hiddenByPages(this.def, this.activePage);
+    this.select(this.def.controls.filter(c => c.type !== 'Page' && !hid.has(c.id)).map(c => c.id));
+  }
+
   deleteSelection(): void {
     if (!this.sel.size) return;
-    this.change(() => { deleteControls(this.def, [...this.sel]); this.sel.clear(); });
+    this.change(() => {
+      const pages = [...this.sel].filter(id => byId(this.def, id)?.type === 'Page');
+      for (const id of pages) deletePage(this.def, id);
+      deleteControls(this.def, [...this.sel].filter(id => !pages.includes(id)));
+      this.sel.clear();
+    });
   }
 
   copy(): void {
@@ -727,6 +781,7 @@ class FormDesignView implements FormDesign {
     const off = overlaps ? GRID * 2 * ++this.pasteCount : 0;
     this.change(() => {
       const made = pasteControls(this.def, clip, kind, off, off);
+      assignPages(this.def, made.map(c => c.id), this.activePage);
       this.sel = new Set(made.filter(c => !c.attachedTo || !made.some(m => m.id === c.attachedTo)).map(c => c.id));
       this.selSection = null;
     });
@@ -739,6 +794,7 @@ class FormDesignView implements FormDesign {
     const height = Math.max(...clip.controls.map(c => c.top + c.height)) - Math.min(...clip.controls.map(c => c.top));
     this.change(() => {
       const made = pasteControls(this.def, clip, kind, 0, height + GRID);
+      assignPages(this.def, made.map(c => c.id), this.activePage);
       this.sel = new Set(made.filter(c => !c.attachedTo || !made.some(m => m.id === c.attachedTo)).map(c => c.id));
     });
   }
@@ -796,6 +852,222 @@ class FormDesignView implements FormDesign {
     this.change(() => { writeProp(this.def, t, d, EVENT_PROCEDURE); });
     if (!this.o.code || !(await this.ensureSaved())) return;
     this.o.code.open(this.name!, this.def.code, { name: eventProcName(object, d.name), params: EVENT_SIGNATURES[d.name].params });
+  }
+
+  /** The `...` of an expression, record source or colour property. */
+  async buildProp(d: PropDef): Promise<void> {
+    const kind = builderOf(d);
+    const t = this.target();
+    if (!kind || (t.kind === 'controls' && !t.ids.length)) return;
+    const cur = readProp(this.def, t, d);
+    let next: string | null = null;
+    if (kind === 'color') {
+      const c = await showColorDialog(this.doc, parseColor(cur) ?? 0);
+      if (c !== null) next = String(c);
+    } else if (kind === 'expression') {
+      const r = await expressionBuilder(this.doc, { initial: cur || (d.name === 'ControlSource' ? '=' : ''), context: this.expressionContext() });
+      if (r !== null) next = r === '=' ? '' : r;
+    } else {
+      next = await this.queryBuild(cur);
+    }
+    if (next === null) return;
+    const problem = await this.writeProp(d, next);
+    if (problem) await messageBox98(this.doc, { prompt: problem, title: APP, buttons: 48 });
+    this.sheet.refresh(true);
+  }
+
+  expressionContext(): ExpressionContext {
+    return {
+      form: { name: this.name ?? this.o.defaultName ?? 'Form1', controls: this.def.controls.filter(c => !['Page', 'Line', 'PageBreak'].includes(c.type)).map(c => c.name) },
+      sources: () => this.loadSources(),
+      fields: async n => (await this.o.api.fields(n)).map(f => f.name),
+    };
+  }
+
+  /** The Query Builder over the record/row source text `cur`; the SQL to store, or null (cancelled, or nothing to store). */
+  private async queryBuild(cur: string): Promise<string | null> {
+    if (!this.o.queryBuilder) return null;
+    const text = cur.trim();
+    let sql = text;
+    if (text && !/^\s*select\b/i.test(text)) {
+      const src = (await this.loadSources()).find(s => s.name.toLowerCase() === text.toLowerCase());
+      if (src?.kind === 'query' && this.o.openQuery) {
+        const a = await messageBox98(this.doc, { prompt: `'${src.name}' is a saved query. Do you want to open it in Query Design?\n\nYes: edit the saved query. No: build a new SQL statement based on it.`, title: APP, buttons: 3 + 32 });
+        if (a === vbCancel) return null;
+        if (a === vbYes) { this.o.openQuery(src.name); return null; }
+      }
+      sql = `SELECT [${src?.name ?? text}].* FROM [${src?.name ?? text}];`;
+    }
+    return this.o.queryBuilder(sql);
+  }
+
+  // -- tab order, tab pages, subforms, Change To -----------------------------------------------------------------------
+
+  /** View > Tab Order: per section, drag rows or Auto Order; writes TabIndex. */
+  async tabOrder(): Promise<void> {
+    const first = this.selSection ?? (this.sel.size ? byId(this.def, [...this.sel][0])?.section : undefined) ?? 'detail';
+    const kinds = SECTION_ORDER.filter(k => section(this.def, k).enabled);
+    const r = await orderDialog(this.doc, {
+      title: 'Tab Order', sections: kinds.map(k => ({ id: k, label: SECTION_CAPTION[k] })), first,
+      items: k => tabOrderList(this.def, k as SectionKind).map(c => ({ id: c.id, label: c.name })),
+      auto: k => autoTabOrder(this.def, k as SectionKind),
+    });
+    if (!r) return;
+    this.change(() => { for (const ids of Object.values(r)) setTabOrder(this.def, ids); });
+  }
+
+  /** The Tab Control the selection is on (the control itself, or one of its pages). */
+  private selectedTab(): FormControl | null {
+    const c = this.sel.size === 1 ? byId(this.def, [...this.sel][0]) : undefined;
+    if (!c) return null;
+    if (c.type === 'TabControl') return c;
+    return c.type === 'Page' && c.parentId ? byId(this.def, c.parentId) ?? null : null;
+  }
+
+  insertPage(): void {
+    const tab = this.selectedTab();
+    if (!tab) return;
+    this.change(() => { const p = insertPage(this.def, tab.id); this.activePage.set(tab.id, p.id); this.sel = new Set([p.id]); });
+  }
+
+  deletePageOfSelection(): void {
+    const tab = this.selectedTab();
+    if (!tab) return;
+    const sel = byId(this.def, [...this.sel][0]);
+    const page = sel?.type === 'Page' ? sel : shownPage(this.def, tab.id, this.activePage);
+    if (!page) return;
+    this.change(() => { deletePage(this.def, page.id); this.activePage.delete(tab.id); this.sel = new Set([tab.id]); });
+  }
+
+  async pageOrder(): Promise<void> {
+    const tab = this.selectedTab();
+    if (!tab) return;
+    const r = await orderDialog(this.doc, {
+      title: 'Page Order', listLabel: 'Page Order:',
+      items: () => tabPages(this.def, tab.id).map(p => ({ id: p.id, label: String(prop(p, 'Caption') || p.name) })),
+    });
+    if (r) this.change(() => setPageOrder(this.def, tab.id, r['']));
+  }
+
+  /** Change To: text box / label / combo / list box, or check box / option button / toggle button. */
+  changeTo(to: FormControlType): void {
+    this.change(() => changeType(this.def, [...this.sel], to));
+  }
+
+  /** Makes `c` a subform of `Form.name` (or Table./Query.), guessing the link fields. */
+  async setSubformSource(c: FormControl, kind: 'Form' | 'Table' | 'Query', name: string): Promise<void> {
+    const api = this.o.api;
+    let childSource = name;
+    if (kind === 'Form') {
+      const json = await api.load(name).catch(() => null);
+      try { childSource = json ? parseForm(json).props.RecordSource : ''; } catch { childSource = ''; }
+    }
+    const childFields = childSource && !/^\s*select\b/i.test(childSource) ? await api.fields(childSource).catch(() => []) : [];
+    const rels = (await api.relationships?.().catch(() => [])) ?? [];
+    const master = { source: this.def.props.RecordSource, fields: this.fields };
+    const g = childFields.length && master.fields.length ? guessLinks(master, { source: childSource, fields: childFields }, rels) : { master: '', child: '' };
+    this.change(() => {
+      c.props['SourceObject'] = `${kind}.${name}`;
+      c.props['LinkMasterFields'] = g.master;
+      c.props['LinkChildFields'] = g.child;
+      const l = labelOf(this.def, c.id);
+      if (l && /^Child\d*:?$/.test(String(l.props['Caption'] ?? ''))) l.props['Caption'] = name;
+    });
+  }
+
+  private async askSubform(c: FormControl): Promise<void> {
+    const names = (await this.o.api.formNames()).filter(n => n.toLowerCase() !== (this.name ?? '').toLowerCase());
+    if (!names.length) return;
+    const list = h('select', { size: '8', class: 'fd-pick', 'data-autofocus': '' }, ...names.map(n => h('option', { value: n }, n))) as HTMLSelectElement;
+    list.selectedIndex = 0;
+    const content = h('div', {}, h('div', {}, 'What form do you want to use for the subform?'), list);
+    const r = await showDialog98(this.doc, { title: 'Subform Wizard', content, buttons: [{ label: 'OK', value: 'ok', default: true }, { label: 'Cancel', value: 'cancel', cancel: true }] });
+    if (r === 'ok' && list.value) await this.setSubformSource(c, 'Form', list.value);
+  }
+
+  /** An object dragged from the Database Window onto a section: a form (or table/query) becomes a subform. */
+  private onObjectDrop(e: CustomEvent<{ category: string; name: string; clientX: number; clientY: number }>, kind: SectionKind): void {
+    const { category, name, clientX, clientY } = e.detail;
+    const type = category === 'form' ? 'Form' : category === 'table' ? 'Table' : category === 'query' ? 'Query' : null;
+    if (!type) return;
+    const r = this.sectionEls.get(kind)!.getBoundingClientRect();
+    const rect: Rect = { left: this.snapV(Math.round((clientX - r.left) * TWIPS_PER_PX)), top: this.snapV(Math.round((clientY - r.top) * TWIPS_PER_PX)), ...DEFAULT_SIZE.Subform };
+    const c = this.createControl('Subform', kind, rect);
+    this.fire(this.setSubformSource(c, type, name));
+  }
+
+  // -- context menus ---------------------------------------------------------------------------------------------------
+
+  private hasProp(name: string): boolean {
+    return propDefs(this.def, this.target()).some(d => d.name === name);
+  }
+
+  private async setProp(name: string, text: string): Promise<void> {
+    const d = propDefs(this.def, this.target()).find(x => x.name === name);
+    if (d) await this.writeProp(d, text);
+  }
+
+  private pickColor(name: string): void {
+    const d = propDefs(this.def, this.target()).find(x => x.name === name);
+    if (d) this.fire(this.buildProp(d));
+  }
+
+  /** The items of the right-click menu for the current selection. */
+  contextItems(): PopupItem[] {
+    const t = this.target();
+    const has = this.sel.size > 0, many = this.sel.size > 1;
+    const out: PopupItem[] = [];
+    const props: PopupItem = { label: 'P&roperties', action: () => { this.sheet.show(true); this.sheet.refresh(true); } };
+    const tabOrder: PopupItem = { label: 'Ta&b Order...', action: () => this.fire(this.tabOrder()) };
+    const paste: PopupItem = { label: '&Paste', action: () => this.paste(), enabled: () => !!clipboard };
+    if (t.kind !== 'controls') {
+      out.push(paste);
+      if (t.kind === 'section') out.push({ label: '&Fill/Back Color...', action: () => this.pickColor('BackColor') });
+      out.push({ label: '&Build Event...', action: () => this.fire(this.build()) }, { separator: true }, tabOrder, props);
+      return out;
+    }
+    const tab = this.selectedTab();
+    const types = t.ids.map(id => byId(this.def, id)?.type).filter((x): x is FormControlType => !!x);
+    out.push({ label: '&Build Event...', action: () => this.fire(this.build()), enabled: () => !many });
+    out.push({ separator: true },
+      { label: 'Cu&t', action: () => this.cut(), enabled: () => has }, { label: '&Copy', action: () => this.copy(), enabled: () => has }, paste);
+    if (tab) {
+      out.push({ separator: true },
+        { label: '&Insert Page', action: () => this.insertPage() },
+        { label: '&Delete Page', action: () => this.deletePageOfSelection() },
+        { label: 'Page &Order...', action: () => this.fire(this.pageOrder()) });
+    }
+    const targets = types.length ? changeToTypes(types[0]).filter(x => types.every(ty => changeToTypes(ty).includes(x))) : [];
+    out.push({ separator: true },
+      { label: '&Align', submenu: [
+        { label: '&Left', action: () => this.align('left'), enabled: () => many }, { label: '&Right', action: () => this.align('right'), enabled: () => many },
+        { label: '&Top', action: () => this.align('top'), enabled: () => many }, { label: '&Bottom', action: () => this.align('bottom'), enabled: () => many },
+        { label: 'To &Grid', action: () => this.align('grid') },
+      ] },
+      { label: '&Size', submenu: [
+        { label: 'To &Fit', action: () => this.size('fit') }, { label: 'To &Grid', action: () => this.size('grid') },
+        { label: 'To &Tallest', action: () => this.size('tallest'), enabled: () => many }, { label: 'To &Shortest', action: () => this.size('shortest'), enabled: () => many },
+        { label: 'To &Widest', action: () => this.size('widest'), enabled: () => many }, { label: 'To &Narrowest', action: () => this.size('narrowest'), enabled: () => many },
+      ] });
+    if (targets.length) out.push({ label: 'Change &To', submenu: targets.map(ty => ({ label: TYPE_LABEL[ty], action: () => this.changeTo(ty) })) });
+    if (this.hasProp('BackColor')) out.push({ label: '&Fill/Back Color...', action: () => this.pickColor('BackColor') });
+    if (this.hasProp('ForeColor')) out.push({ label: 'Fo&nt/Fore Color...', action: () => this.pickColor('ForeColor') });
+    if (this.hasProp('BorderColor')) out.push({ label: 'Line/Border Colo&r...', action: () => this.pickColor('BorderColor') });
+    if (this.hasProp('SpecialEffect')) {
+      out.push({ label: 'S&pecial Effect', submenu: ['Flat', 'Raised', 'Sunken', 'Etched', 'Shadowed', 'Chiseled'].map(l => ({ label: l, action: () => void this.setProp('SpecialEffect', l) })) });
+    }
+    out.push({ separator: true }, tabOrder, props);
+    return out;
+  }
+
+  private onContextMenu(e: MouseEvent, kind: SectionKind): void {
+    e.preventDefault();
+    e.stopPropagation();
+    const t = e.target as HTMLElement;
+    const tabEl = t.closest<HTMLElement>('.fd-tab');
+    const id = tabEl?.dataset.page ?? t.closest<HTMLElement>('.fd-ctl')?.dataset.id;
+    if (id) { if (!this.sel.has(id)) this.select([id]); } else this.selectSection(kind);
+    popupMenu(this.doc, e.clientX, e.clientY, this.contextItems());
   }
 
   codeChanged(code: string): void { this.def.code = code; if (code.trim()) this.def.props.HasModule = true; }
@@ -856,8 +1128,9 @@ class FormDesignView implements FormDesign {
     const t = this.target();
     if (t.kind === 'controls' && t.ids.length === 1) {
       const c = byId(this.def, t.ids[0])!;
-      const ev = c.type === 'CommandButton' ? 'OnClick' : null;
-      if (ev) { await this.buildEvent({ name: ev, label: 'On Click', tab: 'event', kind: 'event' }); return; }
+      const ev = c.type === 'CommandButton' || c.type === 'Label' || c.type === 'Image' ? 'OnClick'
+        : ['TextBox', 'ComboBox', 'ListBox', 'CheckBox', 'OptionButton', 'ToggleButton', 'OptionGroup'].includes(c.type) ? 'AfterUpdate' : null;
+      if (ev) { await this.buildEvent({ name: ev, label: spaced(ev), tab: 'event', kind: 'event' }); return; }
     }
     if (t.kind === 'form') { await this.buildEvent({ name: 'OnLoad', label: 'On Load', tab: 'event', kind: 'event' }); return; }
     await this.viewCode();
@@ -876,12 +1149,14 @@ class FormDesignView implements FormDesign {
         { label: 'D&uplicate', shortcut: 'Ctrl+D', action: () => this.duplicate(), enabled: has },
         { label: '&Delete', shortcut: 'Del', action: () => this.deleteSelection(), enabled: has },
         { separator: true },
-        { label: 'Select &All', shortcut: 'Ctrl+A', action: () => this.select(this.def.controls.filter(c => c.type !== 'Page').map(c => c.id)) },
+        { label: 'Select &All', shortcut: 'Ctrl+A', action: () => this.selectAll() },
         { label: 'Select &Form', action: () => this.selectForm() },
       ]],
       ['&View', () => [
         { label: '&Design View', checked: () => true, action: () => {} },
         { label: '&Form View', action: () => this.fire(this.formView()) },
+        { separator: true },
+        { label: 'Ta&b Order...', action: () => this.fire(this.tabOrder()) },
         { separator: true },
         { label: '&Code', shortcut: 'F7', action: () => this.fire(this.viewCode()) },
         { label: 'Field &List', checked: () => this.fieldList.wanted, action: () => this.fieldList.toggle() },
@@ -991,13 +1266,17 @@ class FormDesignView implements FormDesign {
     for (const p of [this.toolbox, this.fieldList, this.sheet]) p.dispose();
   }
 
-  private async askSaveThenClose(): Promise<void> {
+  async confirmClose(): Promise<boolean> {
+    if (!this.dirty) return true;
     const a = await messageBox98(this.doc, {
       prompt: `Do you want to save changes to the design of form '${this.name ?? this.o.defaultName ?? 'Form1'}'?`, title: APP, buttons: 3 + 48,
     });
-    if (a === vbCancel) return;
-    if (a === vbYes && !(await this.save())) return;
-    if (a !== vbYes && a !== vbNo) return;
+    if (a === vbYes) return this.save();
+    return a === vbNo;
+  }
+
+  private async askSaveThenClose(): Promise<void> {
+    if (!(await this.confirmClose())) return;
     this.closing = true;
     this.win.close();
   }
