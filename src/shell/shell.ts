@@ -26,6 +26,7 @@ import { RecentFiles } from './recentFiles';
 import { QueryStore } from '../query/queryStore';
 import { runQuery } from '../query/queryRunner';
 import { shellRunUi } from './queryUi';
+import { openQueryDesign, type QueryDesign } from '../query/design/queryDesign';
 import './shell.css';
 
 const VDB_FILTER = [{ name: 'VibeDB Database', extensions: ['vdb'] }];
@@ -47,6 +48,8 @@ export class Shell {
   private queries: QueryStore | null = null;
   /** Datasheets of query results. */
   private queryResults = new Set<Datasheet>();
+  /** Open Query Design windows by query name ('' for a new, unsaved query). */
+  private queryDesigns = new Set<{ name: string; design: QueryDesign }>();
   private relationships: RelationshipsWindow | null = null;
   private dbWindow: DatabaseWindow | null = null;
   private tableWindows = new Map<string, Datasheet>();
@@ -226,6 +229,8 @@ export class Shell {
     const vdb = this.vdb;
     await this.workspace.unload();
     for (const d of this.tableWindows.values()) d.win.close();
+    for (const d of [...this.queryDesigns]) d.design.win.close();
+    this.queryDesigns.clear();
     for (const d of [...this.queryResults]) d.win.close();
     this.queryResults.clear();
     this.tableWindows.clear();
@@ -288,6 +293,33 @@ export class Shell {
     await this.notYet(COMING[cat]);
   }
 
+  /** Query Design for `name` (null: a new query); an open one comes to the front. */
+  private async openQueryDesign(name: string | null): Promise<void> {
+    if (!this.vdb || !this.schema || !this.queries) return;
+    const existing = name && [...this.queryDesigns].find(d => d.name.toLowerCase() === name.toLowerCase());
+    if (existing) { existing.design.win.activate(); return; }
+    const rels = new RelationshipStore(this.vdb, this.schema);
+    try {
+      const entry = { name: name ?? '', design: null as unknown as QueryDesign };
+      entry.design = await openQueryDesign({
+        mdiHost: this.layout.mdiHost, api: this.queries, relationships: () => rels.list(), name,
+        offset: this.tableWindows.size + this.designWindows.size + this.queryDesigns.size,
+        run: (sql, n) => this.runSql(sql, n ?? 'Query1'),
+        onSaved: saved => { entry.name = saved; this.showDatabaseWindowCategory('query'); },
+        onError: e => void this.showError(e),
+      });
+      this.queryDesigns.add(entry);
+      const prev = entry.design.win.onClose;
+      entry.design.win.onClose = () => {
+        const ok = prev ? prev() : true;
+        if (ok !== false) this.queryDesigns.delete(entry);
+        return ok;
+      };
+    } catch (e) {
+      await this.showError(e);
+    }
+  }
+
   /** Opens a saved query: its datasheet, or for an action query its confirmations. */
   private async runSavedQuery(name: string): Promise<void> {
     const q = await this.queries?.get(name);
@@ -317,6 +349,7 @@ export class Shell {
   private async design(cat: Category, name: string): Promise<void> {
     if (cat === 'module') { this.workspace.openModule(name); return; }
     if (cat === 'table') { await this.openDesign(name); return; }
+    if (cat === 'query') { await this.openQueryDesign(name); return; }
     await this.notYet(COMING[cat]);
   }
 
@@ -332,6 +365,7 @@ export class Shell {
       return;
     }
     if (cat === 'table' && how === 'design') { await this.openDesign(null); return; }
+    if (cat === 'query' && how === 'design') { await this.openQueryDesign(null); return; }
     if (cat === 'table' && how === 'data') { await this.openDataEntry(); return; }
     if (cat === 'table' && how === 'wizard') { await this.openTableWizard(); return; }
     await this.notYet(how === 'wizard' ? `The ${cat} wizard` : COMING[cat]);
@@ -450,7 +484,11 @@ export class Shell {
       await this.queries?.refreshViews();
       return;
     }
-    if (cat === 'query') { await this.queries!.remove(name); return; }
+    if (cat === 'query') {
+      for (const d of [...this.queryDesigns]) if (d.name.toLowerCase() === name.toLowerCase()) d.design.win.close();
+      await this.queries!.remove(name);
+      return;
+    }
     await this.vdb.deleteObject(cat, name);
   }
 
@@ -464,7 +502,11 @@ export class Shell {
       await this.queries?.renameReferences(from, to);
       return;
     }
-    if (cat === 'query') { await this.queries!.rename(from, to); return; }
+    if (cat === 'query') {
+      for (const d of [...this.queryDesigns]) if (d.name.toLowerCase() === from.toLowerCase()) d.design.win.close();
+      await this.queries!.rename(from, to);
+      return;
+    }
     await this.vdb.renameObject(cat, from, to);
   }
 

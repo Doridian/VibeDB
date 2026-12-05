@@ -1,0 +1,32 @@
+/* Query Design window: toolbar (.dbw-tool from shell.css), field lists (the .rel-* look of the Relationships window)
+   over the QBE grid, or the SQL text. */
+.qd { display: flex; flex-direction: column; padding: 2px; box-sizing: border-box; gap: 2px; }
+.qd-toolbar { flex: none; }
+.qd-toolbar .qd-on { box-shadow: inset -1px -1px #fff, inset 1px 1px #808080; background: repeating-conic-gradient(#c0c0c0 0 25%, #fff 0 50%) 0 0 / 2px 2px; }
+.qd-top { display: inline-flex; margin-left: 4px; }
+.qd-top .cb98 { width: 64px; }
+
+.qd-design { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.qd-upper { flex: 1 1 55%; min-height: 40px; display: flex; }
+.qd-canvas { flex: 1; min-width: 0; overflow: auto; position: relative; background: #808080; box-shadow: var(--w98-sunken); outline: none; }
+.qd-arrow { fill: #000; }
+.qd-split { flex: none; height: 5px; cursor: ns-resize; }
+.qd-lower { flex: 1 1 45%; min-height: 40px; display: flex; }
+.qd-sql { flex: 1; min-height: 0; resize: none; font: 12px/1.3 "Courier New", monospace; box-shadow: var(--w98-sunken); border: 0; padding: 3px; white-space: pre; overflow: auto; }
+
+.qd-grid-wrap { flex: 1; min-width: 0; overflow: auto; background: #fff; box-shadow: var(--w98-sunken); outline: none; }
+.qd-grid { border-collapse: collapse; table-layout: fixed; }
+.qd-grid td, .qd-grid th { border: 1px solid #808080; padding: 0; height: 19px; }
+.qd-rowhead { width: 72px; min-width: 72px; background: var(--w98-face); text-align: left; padding: 0 3px; font-weight: normal; box-shadow: var(--w98-raised); }
+.qd-corner { width: 72px; min-width: 72px; background: var(--w98-face); }
+.qd-colhead { width: 120px; min-width: 120px; height: 12px; background: var(--w98-face); box-shadow: var(--w98-raised); cursor: default; }
+.qd-colhead.qd-colsel { background: #000; }
+.qd-cell { background: #fff; }
+.qd-cell .cb98 { width: 100%; }
+.qd-cell .cb98-input, .qd-input { width: 100%; box-sizing: border-box; border: 0; padding: 0 2px; height: 17px; background: transparent; }
+.qd-show-cell { display: flex; justify-content: center; padding-top: 3px; }
+
+.qd-dlg { display: flex; flex-direction: column; gap: 6px; min-width: 260px; }
+.qd-tabs { display: flex; gap: 2px; }
+.qd-tab-on { font-weight: bold; box-shadow: var(--w98-pressed); }
+.qd-show-list { width: 100%; height: 150px; box-sizing: border-box; }

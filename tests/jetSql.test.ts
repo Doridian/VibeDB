@@ -59,6 +59,14 @@ describe('jetSql', () => {
     expect(r.crosstab!.build(["'East'", 'NULL'])).toBe(`SELECT [Customer], Sum(CASE WHEN ([Region]) = 'East' THEN [Amount] END) AS [East], Sum(CASE WHEN ([Region]) IS NULL THEN [Amount] END) AS [<>] FROM [Orders] GROUP BY [Customer]`);
   });
 
+  it('reads the crosstab the Query Design view writes', () => {
+    const r = translate(['TRANSFORM Sum(Orders.Total) AS SumOfTotal', 'SELECT Customers.Name',
+      'FROM Customers INNER JOIN Orders ON Customers.ID = Orders.CustomerID', 'WHERE Customers.City = "Berlin"',
+      'GROUP BY Customers.Name', 'ORDER BY Customers.Name', 'PIVOT Format([Order Date], "yyyy");'].join('\n'));
+    expect(r.crosstab!.valuesSql).toBe(`SELECT DISTINCT strftime('%Y', [Order Date]) FROM [Customers] INNER JOIN [Orders] ON [Customers].[ID] = [Orders].[CustomerID] WHERE [Customers].[City] = 'Berlin' ORDER BY 1`);
+    expect(r.crosstab!.build(["'2026'"])).toBe(`SELECT [Customers].[Name], Sum(CASE WHEN (strftime('%Y', [Order Date])) = '2026' THEN [Orders].[Total] END) AS [2026] FROM [Customers] INNER JOIN [Orders] ON [Customers].[ID] = [Orders].[CustomerID] WHERE [Customers].[City] = 'Berlin' GROUP BY [Customers].[Name] ORDER BY [Customers].[Name]`);
+  });
+
   it('knows query types and renames tables in stored SQL', () => {
     expect(queryTypeOf('SELECT a INTO b FROM c')).toBe('maketable');
     expect(queryTypeOf('SELECT a FROM b UNION SELECT c FROM d')).toBe('union');
