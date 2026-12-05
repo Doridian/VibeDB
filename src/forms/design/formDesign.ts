@@ -148,8 +148,8 @@ class FormDesignView implements FormDesign {
     const right = Math.max(x + 650, 0);
     const tbX = right + 60 < hostW ? right : Math.max(0, hostW - 60);
     this.toolbox = new Toolbox(o.mdiHost, tbX, y);
-    this.fieldList = new FieldList(o.mdiHost, Math.max(0, tbX - 150), y + 250, { drop: (f, cx, cy) => this.dropFields(f, cx, cy) });
-    this.sheet = new PropertySheet(o.mdiHost, Math.max(0, Math.min(hostW - 290, x + 340)), y + 30, {
+    this.fieldList = new FieldList(o.mdiHost, tbX, y + 360, { drop: (f, cx, cy) => this.dropFields(f, cx, cy) });
+    this.sheet = new PropertySheet(o.mdiHost, Math.max(0, Math.min(hostW - 285, tbX + 70)), y, {
       form: () => this.def,
       target: () => this.target(),
       objects: () => this.objectList(),
@@ -178,6 +178,9 @@ class FormDesignView implements FormDesign {
     }
     this.syncPalettes();
     this.render();
+    // keys (F4, Delete, Ctrl+S ...) reach the designer while its window is active
+    this.win.el.addEventListener('mdiactivate', () => { if (!this.win.el.contains(this.doc.activeElement)) this.scroll.focus({ preventScroll: true }); });
+    this.scroll.focus({ preventScroll: true });
   }
 
   get dirty(): boolean { return this.dirtyFlag; }
