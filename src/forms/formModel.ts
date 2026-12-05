@@ -86,6 +86,9 @@ export interface FormControl {
   section: SectionKind;
   /** The OptionGroup or TabControl Page that contains it, by id; null on the section. Coordinates stay section-relative. */
   parentId: string | null;
+  /** A label attached to a control (it moves and is deleted with it, and shows the field's caption): the control's id.
+   *  Absent for free-standing controls. */
+  attachedTo?: string;
   left: number;
   top: number;
   width: number;

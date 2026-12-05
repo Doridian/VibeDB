@@ -28,6 +28,8 @@ import { runQuery } from '../query/queryRunner';
 import { createVibeTraders } from '../demo/vibeTraders';
 import { shellRunUi } from './queryUi';
 import { openQueryDesign, type QueryDesign } from '../query/design/queryDesign';
+import { FormDesigns } from '../forms/design/formShell';
+import { FD_ICONS } from '../forms/design/formIcons';
 import './shell.css';
 
 const VDB_FILTER = [{ name: 'VibeDB Database', extensions: ['vdb'] }];
@@ -37,7 +39,7 @@ const APP = 'VibeDB';
 const COMING: Record<Exclude<Category, 'module'>, string> = {
   table: 'Table Design view (phase 2)',
   query: 'Query Design view (phase 4)',
-  form: 'Form Design view (phase 5)',
+  form: 'Form view (phase 6)',
   report: 'Report Design view (phase 8)',
 };
 
@@ -52,6 +54,8 @@ export class Shell {
   /** Open Query Design windows by query name ('' for a new, unsaved query). */
   private queryDesigns = new Set<{ name: string; design: QueryDesign }>();
   private relationships: RelationshipsWindow | null = null;
+  /** Form Design windows, the Form Wizard and AutoForm. */
+  readonly forms: FormDesigns;
   private dbWindow: DatabaseWindow | null = null;
   private tableWindows = new Map<string, Datasheet>();
   /** Open Table Design windows by lower-case table name ('' keys are new, unsaved tables). */
@@ -77,6 +81,15 @@ export class Shell {
       onChange: () => this.refreshUi(),
       onError: e => void this.showError(e),
       debug: { localsHost: this.layout.localsHost, watchHost: this.layout.watchHost, showPane: n => this.layout.setPaneVisible(n, true) },
+      onFormCode: (form, code) => this.forms.codeChanged(form, code),
+    });
+    this.forms = new FormDesigns({
+      mdiHost: this.layout.mdiHost, workspace: this.workspace,
+      vdb: () => this.vdb, schema: () => this.schema, queries: () => this.queries,
+      offset: () => this.tableWindows.size + this.designWindows.size + this.queryDesigns.size + this.forms.windows.length,
+      formView: () => this.formViewHook(),
+      formsChanged: () => this.showDatabaseWindowCategory('form'),
+      showError: e => void this.showError(e),
     });
     this.immediate = createImmediateWindow(this.layout.immediateHost, () => this.workspace.currentSession, () => this.workspace.ide.project,
       { beforeCommand: () => this.workspace.run.applyEdits() });   // Edit and Continue: edits apply before a command
@@ -94,6 +107,7 @@ export class Shell {
       { icon: ICONS.database, title: 'Database Window (F11)', action: () => this.showDatabaseWindow(), enabled: () => !!this.vdb },
       { icon: ICONS.module, title: 'New Module', action: () => void this.create('module', 'design'), enabled: () => !!this.vdb },
       { icon: REL_ICONS.window, title: 'Relationships', action: () => void this.showRelationships(), enabled: () => !!this.vdb },
+      { icon: FD_ICONS.autoForm, title: 'AutoForm', action: () => void this.autoForm(), enabled: () => !!this.vdb },
       { separator: true },
       { icon: ICONS.run, title: 'Run Sub (F5)', action: () => void this.workspace.runSub(), enabled: () => !!this.vdb && this.workspace.mode !== 'run' },
       { icon: ICONS.stop, title: 'Reset', action: () => this.workspace.stop(), enabled: () => this.workspace.running },
@@ -144,6 +158,7 @@ export class Shell {
           { label: '&Table', action: () => void this.create('table', 'design'), enabled: hasDb },
           { label: '&Query', action: () => void this.create('query', 'design'), enabled: hasDb },
           { label: '&Form', action: () => void this.create('form', 'design'), enabled: hasDb },
+          { label: '&AutoForm', action: () => void this.autoForm(), enabled: hasDb },
           { label: '&Report', action: () => void this.create('report', 'design'), enabled: hasDb },
           { label: '&Module', action: () => void this.create('module', 'design'), enabled: hasDb },
         ],
@@ -267,6 +282,7 @@ export class Shell {
     this.queryResults.clear();
     this.tableWindows.clear();
     this.relationships?.win.close();
+    this.forms.closeAll();
     for (const d of this.designWindows) d.design.win.close();
     this.designWindows.clear();
     this.dbWindow?.dispose();
@@ -322,7 +338,32 @@ export class Shell {
       return;
     }
     if (cat === 'query') { await this.runSavedQuery(name); return; }
+    if (cat === 'form') { await this.openFormView(name); return; }
     await this.notYet(COMING[cat]);
+  }
+
+  /** The form runtime's `openForm(name)` (phase 6) when it is there; null until then. */
+  private formViewHook(): ((name: string) => unknown) | null {
+    const rt = (this as unknown as { openForm?: (name: string) => unknown }).openForm;
+    return typeof rt === 'function' ? (n: string) => rt.call(this, n) : null;
+  }
+
+  /** Opens a form in Form view, or says that Form view is not there yet. */
+  private async openFormView(name: string): Promise<void> {
+    const fv = this.formViewHook();
+    if (fv) { await fv(name); return; }
+    await messageBox98(this.doc, { prompt: 'Form view is not available yet.', title: APP, buttons: 64 });
+  }
+
+  /** Insert > AutoForm: over the table or query selected in the Database Window, or one the user picks. */
+  private async autoForm(): Promise<void> {
+    const w = this.dbWindow;
+    const src = w && (w.currentCategory === 'table' || w.currentCategory === 'query') ? w.selectedName : null;
+    try {
+      await this.forms.autoForm(src);
+    } catch (e) {
+      await this.showError(e);
+    }
   }
 
   /** Query Design for `name` (null: a new query); an open one comes to the front. */
@@ -382,6 +423,7 @@ export class Shell {
     if (cat === 'module') { this.workspace.openModule(name); return; }
     if (cat === 'table') { await this.openDesign(name); return; }
     if (cat === 'query') { await this.openQueryDesign(name); return; }
+    if (cat === 'form') { await this.forms.design(name); return; }
     await this.notYet(COMING[cat]);
   }
 
@@ -400,6 +442,8 @@ export class Shell {
     if (cat === 'query' && how === 'design') { await this.openQueryDesign(null); return; }
     if (cat === 'table' && how === 'data') { await this.openDataEntry(); return; }
     if (cat === 'table' && how === 'wizard') { await this.openTableWizard(); return; }
+    if (cat === 'form' && how === 'design') { await this.forms.design(null); return; }
+    if (cat === 'form' && how === 'wizard') { await this.forms.wizard().catch(e => this.showError(e)); return; }
     await this.notYet(how === 'wizard' ? `The ${cat} wizard` : COMING[cat]);
   }
 
@@ -521,6 +565,7 @@ export class Shell {
       await this.queries!.remove(name);
       return;
     }
+    if (cat === 'form') this.forms.removed(name);
     await this.vdb.deleteObject(cat, name);
   }
 
@@ -539,7 +584,9 @@ export class Shell {
       await this.queries!.rename(from, to);
       return;
     }
+    if (cat === 'form') await this.workspace.flush();
     await this.vdb.renameObject(cat, from, to);
+    if (cat === 'form') this.forms.renamed(from, to);
   }
 
   private async notYet(what: string): Promise<void> {

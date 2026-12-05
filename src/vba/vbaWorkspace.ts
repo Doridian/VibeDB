@@ -19,6 +19,8 @@ import { InlineFormHost } from '@vb/run/inlineFormHost';
 import { messageBox98 } from '@vb/ui98/dialogs';
 import type { MenuDef } from '@vb/ui98/menubar';
 import { nextName, type VdbFile } from '../db/vdbFile';
+import { formModuleName, parseForm, serializeForm } from '../forms/formModel';
+import { ensureEventProc, NEW_FORM_MODULE } from '../forms/design/eventProcs';
 import { AccessSession } from './accessSession';
 
 /** The text of a new module, as the classic database tools start one. */
@@ -39,6 +41,8 @@ export interface WorkspaceOptions {
   onError?: (e: unknown) => void;
   /** The Locals and Watch panes (View > Locals Window / Watch Window); without them those windows are not available. */
   debug?: { localsHost: HTMLElement; watchHost: HTMLElement; showPane(name: 'locals' | 'watch'): void };
+  /** A form's module was written into the form (an open Form Design window keeps that text). */
+  onFormCode?: (formName: string, code: string) => void;
 }
 
 function emptyProject(name: string): Project {
@@ -63,6 +67,8 @@ export class VbaWorkspace {
   private readonly env: CodeEnv;
   /** Debug.Print showed the Immediate window in this run already. */
   private printed = false;
+  /** Form modules (class modules `Form_<form>`, item id `form:<object id>`) opened in this session: item id → form name. */
+  private formModules = new Map<string, string>();
 
   constructor(private readonly o: WorkspaceOptions) {
     this.env = { mdiHost: o.mdiHost, actions: this.actions };
@@ -126,6 +132,7 @@ export class VbaWorkspace {
     if (this.vdb) await this.flush().catch(e => this.o.onError?.(e));
     this.vdb = null;
     this.saved.clear();
+    this.formModules.clear();
     this.ide.setProject(emptyProject('VibeDB'));
     this.o.onChange?.();
   }
@@ -136,9 +143,97 @@ export class VbaWorkspace {
     if (!vdb) return;
     for (const m of this.ide.project.modules) {
       if (this.saved.get(m.id) === m.code) continue;
-      await vdb.saveObject('module', m.name, m.code);
+      const form = this.formModules.get(m.id);
+      if (form !== undefined) await this.writeFormCode(vdb, form, m.code);
+      else await vdb.saveObject('module', m.name, m.code);
       this.saved.set(m.id, m.code);
     }
+  }
+
+  // -- form modules ------------------------------------------------------------------------------------------------
+
+  /** Puts a form module's text into the stored form (read-modify-write: the rest of the design stays as stored). */
+  private async writeFormCode(vdb: VdbFile, formName: string, code: string): Promise<void> {
+    const obj = await vdb.getObject('form', formName);
+    if (!obj) return;
+    const f = parseForm(obj.data);
+    f.code = code;
+    if (code.trim()) f.props.HasModule = true;
+    await vdb.saveObject('form', formName, serializeForm(f));
+    this.o.onFormCode?.(formName, code);
+  }
+
+  private formModuleId(formName: string): string | undefined {
+    const l = formName.toLowerCase();
+    for (const [id, n] of this.formModules) if (n.toLowerCase() === l) return id;
+    return undefined;
+  }
+
+  /**
+   * Opens the module of the saved form `formName` in a code window. `code` is its text when the module is not open
+   * yet (the designer's copy). With `proc`, the handler `Private Sub <name>(<params>)` is made when missing and the
+   * cursor goes into it.
+   */
+  async openFormModule(formName: string, code: string, proc?: { name: string; params: string }): Promise<void> {
+    const vdb = this.requireDb();
+    let id = this.formModuleId(formName);
+    if (!id) {
+      const obj = await vdb.getObject('form', formName);
+      if (!obj) throw new Error(`The form '${formName}' does not exist.`);
+      id = `form:${obj.id}`;
+      const text = code.trim() ? code : NEW_FORM_MODULE;
+      this.ide.project.modules.push({ id, name: formModuleName(formName), code: text, kind: 'class' });
+      this.formModules.set(id, formName);
+      this.saved.set(id, code);
+      this.ide.emit('project');
+    }
+    const m = this.ide.project.modules.find(x => x.id === id)!;
+    let line = 0;
+    if (proc) {
+      const r = ensureEventProc(m.code, proc.name, proc.params);
+      line = r.line;
+      if (r.code !== m.code) {
+        const open = getCodeWindow(this.ide, id);
+        if (open) open.applyChange(0, open.getSource().length, r.code);
+        m.code = r.code;
+      }
+    }
+    const w = openCodeWindow(this.ide, id, this.env);
+    if (line) w.gotoLine(line);
+  }
+
+  /** The text of a form's module as its code window has it, or null when it was not opened. */
+  formModuleCode(formName: string): string | null {
+    const id = this.formModuleId(formName);
+    return id ? this.ide.project.modules.find(m => m.id === id)?.code ?? null : null;
+  }
+
+  /** The form was saved (by its designer) with this module text. */
+  formModuleSaved(formName: string, code: string): void {
+    const id = this.formModuleId(formName);
+    if (id) this.saved.set(id, code);
+  }
+
+  /** The form was renamed: its module becomes Form_<to>. */
+  renameFormModule(from: string, to: string): void {
+    const id = this.formModuleId(from);
+    if (!id) return;
+    this.formModules.set(id, to);
+    const m = this.ide.project.modules.find(x => x.id === id);
+    if (m) m.name = formModuleName(to);
+    getCodeWindow(this.ide, id)?.win.setTitle(`${this.vdb?.name ?? ''} - ${formModuleName(to)} (Code)`);
+    this.ide.emit('project');
+  }
+
+  /** The form was deleted: its module's window closes and the module goes. */
+  closeFormModule(formName: string): void {
+    const id = this.formModuleId(formName);
+    if (!id) return;
+    getCodeWindow(this.ide, id)?.win.close();
+    this.ide.project.modules = this.ide.project.modules.filter(m => m.id !== id);
+    this.formModules.delete(id);
+    this.saved.delete(id);
+    this.ide.emit('project');
   }
 
   private byName(name: string): ModuleDef | undefined {

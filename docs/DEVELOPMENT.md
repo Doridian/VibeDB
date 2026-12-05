@@ -42,9 +42,12 @@ src/
   relationships/     Relationships window: layout model, field lists and join lines, dialogs (data side: schema/relationships.ts)
   query/             queries: Jet SQL to SQLite (jetSql.ts), saved queries and views (queryStore.ts), running them (queryRunner.ts),
                      the Query Design view (design/)
+  forms/             the stored form (formModel.ts, shared with the runtime); design/: Form Design (DOM-free operations in
+                     designOps.ts, property sheet data in propertyDefs.ts, event signatures and stubs in eventProcs.ts, the
+                     window in formDesign.ts, palettes, Form Wizard, the shell glue in formShell.ts)
   demo/              the Vibe Traders sample database (vibeTraders.ts), built through the stores; Help > Sample Database
   shell/             main window, Database Window, icons
-  vba/               AccessSession (RunSession + CurrentDb), the module workspace (code windows, Run Sub)
+  vba/               AccessSession (RunSession + CurrentDb), the module workspace (code windows, Run Sub, form modules)
   dev/               browser harness (sql.js); not part of the production build
 src-tauri/           the Tauri crate; compiles VibeBasic's Rust modules in by #[path] and adds src/vdb.rs
 vendor/vibebasic/    VibeBasic (our fork's `vibedb` branch: a release tag plus our patches); imported as `@vb/...`
