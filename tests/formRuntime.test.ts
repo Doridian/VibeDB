@@ -14,6 +14,12 @@ import { SchemaStore } from '../src/schema/schemaStore';
 import { newField } from '../src/schema/types';
 import { VbaWorkspace } from '../src/vba/vbaWorkspace';
 import { NodeSqliteDb } from './support/nodeSqliteDb';
+import { getCodeWindow } from '@vb/ide/codeWindow';
+
+// jsdom has no layout; CodeMirror measures through Range rects
+const rect = { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0, toJSON() {} };
+Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+Range.prototype.getBoundingClientRect = () => rect as DOMRect;
 
 const tick = () => new Promise(r => setTimeout(r, 0));
 async function until(cond: () => boolean, what = 'condition'): Promise<void> {
@@ -377,4 +383,27 @@ End Sub
   await until(() => ws.mode === 'design', 'the program to end');
   expect(dialogs.some(d => /Division by zero/i.test(d))).toBe(true);
   expect(rt.isClosed || !document.contains(rt.win!.el)).toBe(true);
+});
+
+it('a breakpoint in the form module (open in a code window) stops the click in break mode', async () => {
+  const code = `Option Compare Database
+Private Sub cmd_Click()
+  Debug.Print "a"
+  Debug.Print "b"
+End Sub
+`;
+  const def = itemsForm(code, [ctl('CommandButton', 'cmd', { Caption: 'Go' })]);
+  await vdb.saveObject('form', 'Items', serializeForm(def));
+  await ws.load(vdb);
+  await ws.openFormModule('Items', code);
+  const m = ws.modules.find(x => x.name === 'Form_Items')!;
+  const cw = getCodeWindow(ws.ide, m.id)!;
+  expect(cw.toggleBreakpoint(4)).toBe(true);
+  await ws.openForm('Items');
+  await until(() => ws.openForms.length > 0 && ws.openForms[0].trace.includes('Form_Current'), 'the form to open');
+  ws.openForms[0].ctl('cmd')!.view!.el.click();
+  await until(() => ws.mode === 'break', 'break mode');
+  expect(out).toBe('a\n');
+  ws.stop();
+  await until(() => ws.mode === 'design', 'the end');
 });
