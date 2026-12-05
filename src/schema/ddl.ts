@@ -9,6 +9,7 @@ import {
   TEXT_SIZE_DEFAULT, TEXT_SIZE_MAX, normalizeField, primaryKey,
   type FieldDef, type NumberSize, type TableDef,
 } from './types';
+import { fieldRuleSql, tableRuleSql } from './ruleSql';
 
 /** SQLite identifier quoting. */
 export const q = (name: string): string => `"${name.replace(/"/g, '""')}"`;
@@ -126,6 +127,8 @@ function columnSql(f: FieldDef, rowid: FieldDef | undefined): string {
   if (f.type === 'number' && f.numberSize === 'integer') checks.push(`${q(f.name)} BETWEEN -32768 AND 32767`);
   if (f.type === 'number' && f.numberSize === 'long') checks.push(`${q(f.name)} BETWEEN -2147483648 AND 2147483647`);
   if (f.type === 'yesno') checks.push(`${q(f.name)} IN (0, 1, -1)`);
+  const rule = fieldRuleSql(f);   // the Validation Rule, when it is a shape SQLite can check (NULL passes, as in the classic engine)
+  if (rule) checks.push(`(${rule})`);
   // the constraint is named after the field, so an error can say which field broke it ("CHECK constraint failed: vdbf.Name")
   if (checks.length) parts.push(`CONSTRAINT ${q(fieldCheckName(f.name))} CHECK (${checks.join(' AND ')})`);
   return parts.join(' ');
@@ -137,6 +140,8 @@ export function createTableSql(t: TableDef, as = t.name, extra: readonly string[
   const cols = t.fields.map(f => columnSql(f, rowid));
   const pk = primaryKey(t);
   if (pk && !rowid) cols.push(`PRIMARY KEY (${pk.fields.map(x => q(x.name) + (x.descending ? ' DESC' : '')).join(', ')})`);
+  const tableRule = tableRuleSql(t);
+  if (tableRule) cols.push(`CONSTRAINT ${q(TABLE_CHECK_NAME)} CHECK (${tableRule})`);
   cols.push(...extra);
   return `CREATE TABLE ${q(as)} (\n  ${cols.join(',\n  ')}\n)`;
 }
@@ -148,6 +153,9 @@ export function createTableSql(t: TableDef, as = t.name, extra: readonly string[
 export const indexSqlName = (table: string, index: string): string => `vdbi.${table}.${index}`;
 /** The CHECK constraint of a field ("vdbf.Name"). */
 export const fieldCheckName = (field: string): string => `vdbf.${field}`;
+
+/** The CHECK constraint of a table's Validation Rule. */
+export const TABLE_CHECK_NAME = 'vdbt.rule';
 
 /** CREATE INDEX for every index except the primary key (which is part of the table). */
 export function createIndexesSql(t: TableDef): string[] {

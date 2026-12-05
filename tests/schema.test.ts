@@ -393,4 +393,55 @@ describe.each(BACKENDS)('SchemaStore on %s', (_name, make) => {
     const err = await store.alter('U', { ...t, indexes: [{ name: 'A', unique: true, fields: [{ name: 'A' }] }] }).catch(e => e as Error);
     expect(String(err)).not.toMatch(/vdb_tmp_/);
   });
+
+  it('keeps Validation Rules in the file as CHECK constraints', async () => {
+    const t = (rules: Partial<FieldDef>[], tableRule?: string): TableDef => ({
+      name: 'R', fields: [newField('ID', 'autonumber'), ...rules.map((r, i) => ({ ...newField(`F${i}`, r.type ?? 'number'), ...r }))],
+      indexes: [{ name: 'PrimaryKey', primary: true, fields: [{ name: 'ID' }] }], ...(tableRule ? { validationRule: tableRule } : {}),
+    });
+    await store.create(t([
+      { validationRule: '>=0 And <=1' }, { validationRule: 'Between 1 And 9' }, { validationRule: '<>0' },
+      { type: 'text', validationRule: 'In ("A","B")' }, { type: 'text', validationRule: 'Like "A*"' },
+      { validationRule: 'Is Not Null' }, { type: 'datetime', validationRule: '<=Date()' },
+    ], '[F1] >= [F0]'));
+    // a row that passes every rule, with one value changed per attempt (Number fields default to 0, which some rules refuse)
+    const base: Record<string, unknown> = { F0: 0.5, F1: 2, F2: 1, F3: 'a', F4: 'abc', F5: 1, F6: '2020-01-01' };
+    const ins = (o: Record<string, unknown>) => {
+      const row = { ...base, ...o };
+      return vdb.execute(`INSERT INTO R (${Object.keys(row).join(', ')}) VALUES (${Object.keys(row).map(() => '?').join(', ')})`, Object.values(row) as never[]);
+    };
+    await ins({});
+    for (const o of [{ F0: 7 }, { F1: 10 }, { F2: 0 }, { F3: 'C' }, { F4: 'B' }, { F5: null }, { F0: 0.9, F1: 0.5 }]) {   // the last: table rule F1 >= F0
+      expect(await errNo(ins(o)), JSON.stringify(o)).toBe(3317);
+    }
+    await ins({ F0: 0.1, F3: null, F4: null });
+    await ins({ F6: '2999-01-01' });   // Date() rules stay app-only
+    expect(await errNo(vdb.execute('UPDATE R SET F0 = 7 WHERE ID = 1'))).toBe(3317);
+    // the rule shows in the SQL; the design reads back with its rules
+    const sql = String((await vdb.query("SELECT sql FROM sqlite_master WHERE name = 'R'")).rows[0][0]);
+    expect(sql).toContain('"F0" >= 0 AND "F0" <= 1');
+    expect(sql).toContain('vdbt.rule');
+    expect((await store.get('R'))!.fields[1].validationRule).toBe('>=0 And <=1');
+  });
+
+  it('rebuilds a table with rules, and refuses existing data that breaks a new rule', async () => {
+    await store.create({ name: 'S', fields: [newField('A', 'number'), newField('B')], indexes: [] });
+    await vdb.execute('INSERT INTO S (A, B) VALUES (5, ?)', ['x']);
+    const t = (await store.get('S'))!;
+    const withRule = { ...t, fields: [{ ...t.fields[0], validationRule: '>=0 And <=1' }, t.fields[1]] };
+    const err = String(await store.alter('S', withRule).catch(e => e));
+    expect(err).toMatch(/^Error: 3317\|Existing data violates the validation rule '>=0 And <=1' of the field 'A'/);
+    expect((await store.get('S'))!.fields[0].validationRule).toBeUndefined();   // nothing changed
+    await vdb.execute('UPDATE S SET A = 1');
+    await store.alter('S', withRule);
+    expect(await errNo(vdb.execute('UPDATE S SET A = 7'))).toBe(3317);
+    // an unrelated redesign keeps the rule in the file
+    const t2 = (await store.get('S'))!;
+    await store.alter('S', { ...t2, fields: [...t2.fields, newField('C')] });
+    expect(await errNo(vdb.execute('UPDATE S SET A = 7'))).toBe(3317);
+    // dropping the rule lifts it
+    const t3 = (await store.get('S'))!;
+    await store.alter('S', { ...t3, fields: t3.fields.map(f => { const { validationRule: _r, ...rest } = f; return rest; }) });
+    await vdb.execute('UPDATE S SET A = 7');
+  });
 });

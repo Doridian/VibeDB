@@ -6,6 +6,7 @@ import type { DbValue } from '../backend/vdbApi';
 import type { VdbFile } from '../db/vdbFile';
 import type { SchemaStore } from '../schema/schemaStore';
 import { paramValue, type QueryStore } from './queryStore';
+import { resultColumns, type ColumnLooks } from './resultColumns';
 
 export interface RunUi {
   /** "Enter Parameter Value" for `name`; null when cancelled. */
@@ -13,7 +14,7 @@ export interface RunUi {
   /** A Yes/No question; true for Yes. */
   confirm(message: string): Promise<boolean>;
   /** A datasheet of a SELECT's rows. */
-  showResults(title: string, sql: string, params: DbValue[]): Promise<void>;
+  showResults(title: string, sql: string, params: DbValue[], columns?: ColumnLooks): Promise<void>;
 }
 
 export type RunOutcome = 'shown' | 'done' | 'cancelled';
@@ -45,13 +46,13 @@ export async function runQuery(
   }
   switch (t.kind) {
     case 'select': case 'union':
-      await ui.showResults(title, t.sql, values);
+      await ui.showResults(title, t.sql, values, await resultColumns(jet, o.schema, o.queries));
       return 'shown';
     case 'crosstab': {
       const plan = t.crosstab!;
       let headings = plan.fixed;
       if (!headings) headings = (await o.vdb.query(plan.valuesSql!, values)).rows.map(r => sqlLiteral(r[0]));
-      await ui.showResults(title, plan.build(headings.length ? headings : ['NULL']), values);
+      await ui.showResults(title, plan.build(headings.length ? headings : ['NULL']), values, await resultColumns(jet, o.schema, o.queries));
       return 'shown';
     }
     case 'maketable': return makeTable(o, t.target!, t.sql, values, ui);

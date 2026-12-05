@@ -194,7 +194,7 @@ export class SchemaStore {
     const sql = String(s.rows[0]?.[0] ?? '').replace(/'(?:[^']|'')*'/g, "''");
     if (/\bWITHOUT\s+ROWID\b/i.test(sql)) out.push('WITHOUT ROWID');
     const checks = (sql.match(/\bCHECK\s*\(/gi) ?? []).length;
-    const ours = (sql.match(/CONSTRAINT\s+"vdbf\.(?:[^"]|"")*"\s+CHECK\s*\(/gi) ?? []).length;
+    const ours = (sql.match(/CONSTRAINT\s+"vdb[ft]\.(?:[^"]|"")*"\s+CHECK\s*\(/gi) ?? []).length;
     if (checks > ours) out.push('CHECK constraints of its own');
     if (/\bCOLLATE\b/i.test(sql)) out.push('column collations');
     const x = await run.query(`PRAGMA table_xinfo(${q(table)})`);   // cid, name, type, notnull, dflt_value, pk, hidden
@@ -466,6 +466,15 @@ export class SchemaStore {
     } catch (e) {
       // SQLite's messages name the temporary table ("UNIQUE constraint failed: vdb_tmp_x.ID"): say the real name
       if (e instanceof Error && e.message.includes(tmp)) e.message = e.message.split(tmp).join(def.name);
+      // a rule the existing records break (the classic engine asks to test the data against the new rule: here it is refused)
+      const rule = e instanceof Error ? /CHECK constraint failed:\s*(vdbf\.(.+)|vdbt\.rule)$/i.exec(e.message) : null;
+      if (rule) {
+        const f = def.fields.find(x => lc(x.name) === lc(rule[2] ?? ''));
+        const what = rule[2] ? `the field '${f?.name ?? rule[2]}'` : `the table '${def.name}'`;
+        const text = rule[2] ? f?.validationRule : def.validationRule;
+        throw fail(3317, `Existing data violates the validation rule${text ? ` '${text}'` : ''} of ${what}. ` +
+          'Correct or delete the records that break it, or change the rule, and try again.');
+      }
       throw e;
     }
   }

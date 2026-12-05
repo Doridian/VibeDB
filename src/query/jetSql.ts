@@ -306,9 +306,53 @@ class Translator {
   /** Expression tokens to SQLite text. */
   expr(ts: Tok[]): string {
     const out: string[] = [];
+    // Jet compares text without regard to case: a string literal in a comparison, BETWEEN or IN list gets COLLATE NOCASE
+    // (numbers and columns are left alone, so indexes on them keep working); ORDER BY / GROUP BY items get it too
+    const NOCASE = 'COLLATE NOCASE';
+    const cmp = (t: Tok | undefined) => isOp(t, '=', '<>', '!=', '<', '>', '<=', '>=');
+    let between = 0;   // 1 after BETWEEN, 2 after its AND
+    let clause = false, itemStart = -1;
+    const endItem = (): void => {
+      if (clause && itemStart >= 0 && itemStart < out.length) {
+        let e = out.length;
+        if (/^(ASC|DESC)$/i.test(out[e - 1])) e--;
+        const body = out.slice(itemStart, e);
+        if (body.length && !(body.length === 1 && /^\d+$/.test(body[0]))) out.splice(e, 0, NOCASE);
+      }
+      itemStart = -1;
+    };
     for (let i = 0; i < ts.length; i++) {
-      const t = ts[i], next = ts[i + 1];
-      if (t.k === 'str') { out.push(lit(t.v)); continue; }
+      const t = ts[i], next = ts[i + 1], prev = ts[i - 1];
+      if (clause && (isOp(t, ',') || isKw(t, 'having', 'union', 'limit', 'offset'))) {
+        endItem();
+        if (!isOp(t, ',')) clause = false;
+        out.push(isOp(t, ',') ? ',' : t.v.toUpperCase());
+        if (isOp(t, ',')) itemStart = out.length;
+        continue;
+      }
+      if (isKw(t, 'order', 'group') && isKw(next, 'by')) {
+        endItem();
+        out.push(t.v.toUpperCase(), 'BY');
+        i++;
+        clause = true;
+        itemStart = out.length;
+        continue;
+      }
+      if (t.k === 'str') {
+        const text = cmp(prev) || cmp(next) || (between === 1 && isKw(prev, 'between')) || (between === 2 && isKw(prev, 'and'));
+        out.push(lit(t.v) + (text ? ` ${NOCASE}` : ''));
+        continue;
+      }
+      if (isKw(t, 'between')) between = 1;
+      else if (isKw(t, 'and') && between === 1) between = 2;
+      else if (isKw(t, 'and') || isKw(t, 'or')) between = 0;
+      if (isKw(t, 'in') && isOp(next, '(')) {
+        const inner = ts.slice(i + 2, closing(ts, i + 1));
+        if (inner.some(x => x.k === 'str')) {
+          const notAt = isKw(prev, 'not') && out[out.length - 1] === 'NOT';
+          if (notAt) out.splice(out.length - 1, 0, NOCASE); else out.push(NOCASE);
+        }
+      }
       if (t.k === 'num') { out.push(t.v); continue; }
       if (t.k === 'date') { out.push(dateLiteral(t.v)); continue; }
       if (t.k === 'op') {
@@ -351,6 +395,7 @@ class Translator {
       out.push(this.nameSql(nm.parts));
       i = nm.end - 1;
     }
+    endItem();
     return join(out);
   }
 
@@ -566,6 +611,97 @@ function sourceTables(ts: Tok[]): { table: string; alias: string }[] {
   return out;
 }
 
+/** One column of a SELECT list, as far as its origin can be told without running anything. */
+export interface SelectColumn {
+  /** The AS alias (none: the column keeps the field's own name and caption). */
+  alias?: string;
+  /** A plain field (possibly inside Sum/Min/Max/Avg/First/Last/Nz), with its table or alias when written. */
+  table?: string;
+  field?: string;
+  /** CCur(...) at the top: shows as Currency whatever is inside. */
+  currency?: boolean;
+  /** `*` or `Table.*`: the columns it stands for are not listed. */
+  star?: boolean;
+}
+
+export interface SelectInfo {
+  columns: SelectColumn[];
+  tables: { table: string; alias: string }[];
+  /** A crosstab's TRANSFORM aggregate (it makes every column after the row headings). */
+  value?: SelectColumn;
+}
+
+const PASS_THROUGH = new Set(['sum', 'min', 'max', 'avg', 'first', 'last', 'nz']);
+
+/** The origin of one select-list expression: a field, a CCur(...) or nothing in particular. */
+function columnOf(item: Tok[]): SelectColumn {
+  const out: SelectColumn = {};
+  let ts = item;
+  const asAt = findTop(ts, 0, t => isKw(t, 'as'));
+  if (asAt < ts.length && ts[asAt + 1]) { out.alias = ts[asAt + 1].v; ts = ts.slice(0, asAt); }
+  // Fn( ... ) wrappers: CCur makes Currency, aggregates pass the field through
+  for (;;) {
+    if (ts[0]?.k === 'id' && isOp(ts[1], '(') && closing(ts, 1) === ts.length - 1) {
+      const fn = lc(ts[0].v);
+      if (fn === 'ccur') { out.currency = true; ts = ts.slice(2, -1); continue; }
+      if (PASS_THROUGH.has(fn)) {
+        ts = ts.slice(2, -1);
+        if (fn === 'nz') ts = splitCommas(ts)[0] ?? ts;
+        continue;
+      }
+    } else if (isOp(ts[0], '(') && closing(ts, 0) === ts.length - 1) {
+      ts = ts.slice(1, -1);
+      continue;
+    }
+    break;
+  }
+  // a name: A, [A], A.B, A!B, A.*
+  const parts: string[] = [];
+  for (let i = 0; i < ts.length; i++) {
+    const t = ts[i];
+    const isName = (t.k === 'id' && !KEYWORDS.has(lc(t.v))) || t.k === 'br' || isOp(t, '*');
+    if (i % 2 === 0 && isName) parts.push(t.v);
+    else if (i % 2 === 1 && isOp(t, '.', '!')) continue;
+    else return out;
+  }
+  if (!parts.length || ts.length % 2 === 0) return out;
+  const last = parts[parts.length - 1];
+  if (parts.length > 1) out.table = parts[parts.length - 2];
+  if (last === '*') out.star = true; else out.field = last;
+  return out;
+}
+
+/** The select list and tables of a select, crosstab or union (its first member) query; null when it is not one or can't be read. */
+export function selectInfo(jet: string): SelectInfo | null {
+  try {
+    let ts = lex(jet);
+    while (ts.length && isOp(ts[ts.length - 1], ';')) ts = ts.slice(0, -1);
+    if (isKw(ts[0], 'parameters')) ts = ts.slice(findTop(ts, 1, t => isOp(t, ';')) + 1);
+    let value: SelectColumn | undefined;
+    if (lc(ts[0]?.v ?? '') === 'transform') {
+      const sel = findTop(ts, 1, t => isKw(t, 'select'));
+      const pivot = findTop(ts, sel, t => isKw(t, 'pivot'));
+      value = columnOf(ts.slice(1, sel));
+      ts = ts.slice(sel, pivot);
+    }
+    const u = findTop(ts, 0, t => isKw(t, 'union'));
+    if (u < ts.length) ts = ts.slice(0, u);
+    ts = unwrap(ts);
+    if (!isKw(ts[0], 'select')) return null;
+    let i = 1;
+    if (isKw(ts[i], 'distinct', 'distinctrow', 'all')) i++;
+    if (isKw(ts[i], 'top')) i += isKw(ts[i + 2], 'percent') ? 3 : 2;
+    const into = findTop(ts, i, t => isKw(t, 'into'));
+    const from = findTop(ts, i, t => isKw(t, 'from'));
+    const list = ts.slice(i, Math.min(into, from));
+    const rest = ts.slice(from + 1);
+    const end = findTop(rest, 0, t => isKw(t, 'where', 'group', 'order', 'having'));
+    return { columns: splitCommas(list).map(columnOf), tables: sourceTables(rest.slice(0, end)), value };
+  } catch {
+    return null;
+  }
+}
+
 /** Tokens without one pair of enclosing parentheses ("(SELECT ...)" as a UNION member). */
 function unwrap(ts: Tok[]): Tok[] {
   if (isOp(ts[0], '(') && closing(ts, 0) === ts.length - 1) return unwrap(ts.slice(1, -1));
@@ -604,6 +740,11 @@ export function translate(jet: string, ctx: TranslateContext = {}): Translation 
   }
   // CREATE TABLE ... AS and INSERT take the WITH inside their SELECT; the others in front
   return { ...r, sql: withSql + r.sql };
+}
+
+/** A Jet expression (a validation rule) as SQLite text. Throws "3075|message" when it cannot be read. */
+export function translateExpression(jet: string): string {
+  return new Translator({ ctx: {}, ctes: new Map(), stack: [] }).expr(lex(jet));
 }
 
 /** The type of query a Jet statement is (without translating it). */

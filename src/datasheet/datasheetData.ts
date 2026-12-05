@@ -10,7 +10,8 @@ import type { VdbFile } from '../db/vdbFile';
 import { inferField, q } from '../schema/ddl';
 import { displayText, parseInput, type ParseResult } from '../schema/fieldValues';
 import type { SchemaStore } from '../schema/schemaStore';
-import { primaryKey, type FieldDef, type TableDef } from '../schema/types';
+import { normalizeField, primaryKey, type FieldDef, type TableDef } from '../schema/types';
+import type { ColumnLooks } from '../query/resultColumns';
 import { isPasswordMask, maskedText } from '../schema/inputMask';
 import { formWhere, type FormCriteria } from './filterForm';
 import { loadLookup, lookupRow, lookupText, type LookupList } from './lookup';
@@ -18,7 +19,11 @@ import { loadLookup, lookupRow, lookupText, type LookupList } from './lookup';
 export type RecordKey = DbValue[];
 
 /** A read-only datasheet over the result of a SELECT (already SQLite SQL, positional ?N parameters). */
-export interface DatasheetSource { title: string; sql: string; params: DbValue[] }
+export interface DatasheetSource {
+  title: string; sql: string; params: DbValue[];
+  /** Where the columns come from (Format, Decimal Places, Caption of table fields; Currency for CCur), when known. */
+  columns?: ColumnLooks;
+}
 
 export interface SortOrder { field: string; descending?: boolean }
 /** Filter By Selection: the field equals `value`; `exclude`: Filter Excluding Selection. */
@@ -130,11 +135,15 @@ export class DatasheetData {
     const src = this.source!;
     const r = await this.vdb.query(`SELECT * FROM (${src.sql}) LIMIT 200`, src.params);
     const fields = r.columns.map((name, i) => {
-      if (r.types[i]) return inferField(name, r.types[i]);
+      let f: FieldDef;
       const v = r.rows.map(row => row[i]).find(x => x !== null);
-      if (typeof v === 'number') return inferField(name, Number.isInteger(v) && r.rows.every(row => row[i] === null || Number.isInteger(row[i])) ? 'INTEGER' : 'DOUBLE');
-      if (v !== undefined && typeof v === 'object') return inferField(name, 'BLOB');
-      return inferField(name, '');
+      if (r.types[i]) f = inferField(name, r.types[i]);
+      else if (typeof v === 'number') f = inferField(name, Number.isInteger(v) && r.rows.every(row => row[i] === null || Number.isInteger(row[i])) ? 'INTEGER' : 'DOUBLE');
+      else if (v !== undefined && typeof v === 'object') f = inferField(name, 'BLOB');
+      else f = inferField(name, '');
+      const look = src.columns?.byName[lc(name)] ?? src.columns?.rest;
+      // the origin's type only where it can show the same values (a number stays a number, text stays text)
+      return look ? normalizeField({ ...f, ...look, name }) : f;
     });
     this.layoutStorable = false;
     this.def = { name: src.title, fields, indexes: [] };
@@ -502,7 +511,12 @@ export class DatasheetData {
     }
     if (number === 3317) {
       if (/foreign key/i.test(message)) return 'You cannot add or change a record because a related record is required in another table.';
+      if (/CHECK constraint failed:\s*vdbt\.rule/i.test(message)) {
+        return this.def.validationText?.trim() || `One or more values are prohibited by the validation rule '${this.def.validationRule ?? ''}' set for '${this.def.name}'.`;
+      }
       const m = /CHECK constraint failed:\s*vdbf\.(.+)$/i.exec(message);
+      const rule = m && this.def.fields.find(x => lc(x.name) === lc(m[1].trim()));
+      if (rule && rule.validationText?.trim()) return rule.validationText.trim();
       if (m) return `The value in the '${caption(m[1].trim())}' field isn't valid for this field (it is too long, out of range, or empty where that is not allowed).`;
       return `One or more values are prohibited by a rule set for the table '${this.def.name}'.\n\n${message}`;
     }

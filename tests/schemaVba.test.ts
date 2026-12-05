@@ -56,3 +56,18 @@ it('the database refuses what the design forbids, as a trappable error', async (
   expect(errors).toEqual([]);
   expect(out).toBe(' 3317 \n 3314 \n');
 });
+
+it('a rule violation through CurrentDb is a trappable error 3317', async () => {
+  const store = new SchemaStore(vdb);
+  const t = (await store.get('Items'))!;
+  await store.alter('Items', { ...t, fields: t.fields.map(f => (f.name === 'Qty' ? { ...f, validationRule: '>=0 And <=100' } : f)) });
+  const { out, errors } = await runVba(dbPath, [
+    'Sub Main()',
+    '  On Error Resume Next',
+    '  CurrentDb.Execute "INSERT INTO Items (Name, Qty) VALUES (\'A\', 500)"',
+    '  Debug.Print Err.Number; InStr(Err.Description, "CHECK constraint failed") > 0',
+    'End Sub',
+  ].join('\n'));
+  expect(errors).toEqual([]);
+  expect(out).toBe(' 3317 True\n');
+});

@@ -7,6 +7,7 @@ import type { VdbFile } from '../db/vdbFile';
 import type { SchemaStore } from '../schema/schemaStore';
 import { openDatasheet, type Datasheet } from '../datasheet/datasheet';
 import type { RunUi } from '../query/queryRunner';
+import type { ColumnLooks } from '../query/resultColumns';
 
 const APP = 'VibeDB';
 
@@ -28,9 +29,9 @@ export function shellRunUi(o: {
   return {
     askParameter: name => askParameter(o.doc, name),
     confirm: async message => (await messageBox98(o.doc, { prompt: message, title: APP, buttons: 4 + 48 })) === vbYes,
-    showResults: async (title: string, sql: string, params: DbValue[]) => {
+    showResults: async (title: string, sql: string, params: DbValue[], columns?: ColumnLooks) => {
       const ds = await openDatasheet({
-        mdiHost: o.mdiHost, vdb: o.vdb, schema: o.schema, source: { title, sql, params }, offset: o.offset(), onError: o.onError,
+        mdiHost: o.mdiHost, vdb: o.vdb, schema: o.schema, source: { title, sql, params, columns }, offset: o.offset(), onError: o.onError,
       });
       o.windows.add(ds);
       const prev = ds.win.onClose;
