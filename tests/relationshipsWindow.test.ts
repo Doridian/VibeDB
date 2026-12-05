@@ -104,7 +104,7 @@ describe('opening', () => {
     expect(w.win.body.querySelectorAll('.rel-list')).toHaveLength(0);
   });
 
-  it('Show Table adds the selected tables, and one already shown is not duplicated', async () => {
+  it('Show Table adds the selected tables, and one already shown gets a copy (Customers_1)', async () => {
     api.layoutData = { tables: [box('Customers', 10)] };
     const w = await open();
     tool(w, 'Show Table').click();
@@ -112,9 +112,11 @@ describe('opening', () => {
     const options = [...document.querySelectorAll<HTMLOptionElement>('.rel-show-list option')];
     options.filter(o => o.value !== 'Items').forEach(o => { o.selected = true; });
     await press('Add');
-    await vi.waitFor(() => expect(w.win.body.querySelectorAll('.rel-list')).toHaveLength(2));
+    await vi.waitFor(() => expect(w.win.body.querySelectorAll('.rel-list')).toHaveLength(3));
     await press('Close');
     expect(w.dirty).toBe(true);
+    expect([...w.win.body.querySelectorAll('.rel-list')].map(l => (l as HTMLElement).dataset.table).sort()).toEqual(['Customers', 'Customers_1', 'Orders']);
+    expect([...w.win.body.querySelectorAll('.rel-list[data-table=Customers_1] .rel-field')].map(r => r.textContent)).toEqual(['*', 'ID', 'Name']);
   });
 });
 
@@ -312,5 +314,95 @@ describe('layout', () => {
     w.win.body.querySelector('.rel-list[data-table=Orders]')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
     [...document.querySelectorAll<HTMLElement>('.menu98-item')].find(i => i.textContent?.includes('Table Design'))!.click();
     expect(designs).toEqual(['Orders']);
+  });
+});
+
+describe('copies of a list, for relationships of a table with itself', () => {
+  beforeEach(() => { DEFS.Staff = def('Staff', ['ID', 'BossID'], 'ID'); });
+
+  it('a relationship between a list and its copy is one on the real table, and the copy persists', async () => {
+    api.layoutData = { tables: [box('Staff', 10)] };
+    const w = await open();
+    tool(w, 'Show Table').click();
+    await vi.waitFor(() => expect(dialogCount()).toBe(1));
+    [...document.querySelectorAll<HTMLOptionElement>('.rel-show-list option')].find(o => o.value === 'Staff')!.selected = true;
+    await press('Add');
+    await vi.waitFor(() => expect(w.win.body.querySelectorAll('.rel-list')).toHaveLength(2));
+    await press('Close');
+    dragField(field(w, 'Staff', 'ID'), field(w, 'Staff_1', 'BossID'));
+    await press('Create');
+    await vi.waitFor(() => expect(api.saved[0]?.r).toMatchObject({ table: 'Staff', foreignTable: 'Staff', fields: [{ field: 'ID', foreignField: 'BossID' }] }));
+    await vi.waitFor(() => expect(lineEls(w)).toHaveLength(1));
+    const x = (box: string) => (w.win.body.querySelector(`.rel-list[data-table=${box}]`) as HTMLElement).style.left;
+    expect(x('Staff')).not.toBe(x('Staff_1'));
+    await w.saveLayout();
+    expect(api.layoutSaves[0].tables.map(t => [t.name, t.table])).toEqual([['Staff', undefined], ['Staff_1', 'Staff']]);
+    // reopening restores the copy
+    document.body.replaceChildren(host = document.createElement('div'));
+    api.layoutData = api.layoutSaves[0];
+    const again = await open();
+    expect(again.win.body.querySelectorAll('.rel-list')).toHaveLength(2);
+    expect(lineEls(again)).toHaveLength(1);
+    delete DEFS.Staff;
+  });
+});
+
+describe('field pairs and key fields', () => {
+  it('draws one line for each pair of fields of a relationship', async () => {
+    DEFS.Pairs = def('Pairs', ['A', 'B'], 'A');
+    DEFS.Kids = def('Kids', ['A', 'B']);
+    api.layoutData = { tables: [box('Pairs', 10), box('Kids', 300)] };
+    api.rels = [relOf({ name: 'PK', table: 'Pairs', foreignTable: 'Kids', fields: [{ field: 'A', foreignField: 'A' }, { field: 'B', foreignField: 'B' }] })];
+    const w = await open();
+    expect(lineEls(w)).toHaveLength(1);
+    expect(lineEls(w)[0].querySelectorAll('.rel-line')).toHaveLength(2);
+    expect(lineEls(w)[0].querySelectorAll('text')).toHaveLength(2);
+    delete DEFS.Pairs; delete DEFS.Kids;
+  });
+
+  it('shows the fields of a unique index in bold too', async () => {
+    DEFS.Uniq = { name: 'Uniq', fields: [newField('ID'), newField('Code'), newField('Note')], indexes: [
+      { name: 'PrimaryKey', primary: true, unique: true, fields: [{ name: 'ID' }] }, { name: 'Code', unique: true, fields: [{ name: 'Code' }] }] };
+    api.layoutData = { tables: [box('Uniq', 10)] };
+    const w = await open();
+    expect(field(w, 'Uniq', 'ID').classList.contains('rel-key')).toBe(true);
+    expect(field(w, 'Uniq', 'Code').classList.contains('rel-key')).toBe(true);
+    expect(field(w, 'Uniq', 'Note').classList.contains('rel-key')).toBe(false);
+    delete DEFS.Uniq;
+  });
+});
+
+describe('dragging and the dialog', () => {
+  beforeEach(() => { api.layoutData = { tables: [box('Customers', 10), box('Orders', 300)] }; });
+
+  it('lights up the field under a dragged field, but not the * row', async () => {
+    const w = await open();
+    const from = field(w, 'Customers', 'ID'), to = field(w, 'Orders', 'CustomerID');
+    mouse(from, 'mousedown');
+    to.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 60, clientY: 60 }));
+    expect(to.classList.contains('rel-drop')).toBe(true);
+    field(w, 'Orders', '*').dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 61, clientY: 61 }));
+    expect(to.classList.contains('rel-drop')).toBe(false);
+    expect(field(w, 'Orders', '*').classList.contains('rel-drop')).toBe(false);
+    to.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 62, clientY: 62 }));
+    mouse(to, 'mouseup');
+    expect(to.classList.contains('rel-drop')).toBe(false);
+    await press('Cancel');
+  });
+
+  it('stays open when saving fails, and the user can fix it and go on', async () => {
+    const real = api.save.bind(api);
+    let fail = true;
+    api.save = async (r, o) => { if (fail) throw new Error('3200|Cannot do that.'); return real(r, o); };
+    const w = await open();
+    dragField(field(w, 'Customers', 'ID'), field(w, 'Orders', 'CustomerID'));
+    await press('Create');
+    await press('OK', /Cannot do that/);
+    await vi.waitFor(() => expect(document.querySelector('.dlg98-overlay')?.textContent).toContain('Edit Relationships'));
+    fail = false;
+    await press('Create');
+    await vi.waitFor(() => expect(api.saved).toHaveLength(1));
+    await vi.waitFor(() => expect(dialogCount()).toBe(0));
+    expect(errors).toEqual([]);
   });
 });

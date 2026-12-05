@@ -17,7 +17,8 @@ const GAP = 30;
 const MARGIN = 12;
 const COLUMNS = 4;
 
-export interface ListBox { name: string; x: number; y: number; width: number; height: number }
+/** `name` is what the list's title shows; `table` is the real table when it is a further copy of one ("Customers_1", for self-joins). */
+export interface ListBox { name: string; table?: string; x: number; y: number; width: number; height: number }
 export interface Point { x: number; y: number }
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
@@ -83,6 +84,28 @@ export class LayoutModel {
     return { box, added: true };
   }
 
+  /** The real table a list stands for. */
+  tableOf(name: string): string {
+    const b = this.get(name);
+    return b?.table ?? b?.name ?? name;
+  }
+
+  /** The lists showing `table` (the table itself first, then its copies). */
+  boxesOf(table: string): ListBox[] {
+    return this.boxes.filter(b => same(b.table ?? b.name, table)).sort((a, b) => Number(!!a.table) - Number(!!b.table));
+  }
+
+  /** A further copy of `table` ("Customers_1", "Customers_2" ...), for a relationship of the table with itself. */
+  addCopy(table: string, fieldCount: number): ListBox {
+    let n = 1;
+    while (this.get(`${table}_${n}`)) n++;
+    const size = defaultSize(fieldCount);
+    const box: ListBox = { name: `${table}_${n}`, table, ...freeSlot(this.boxes, size), ...size };
+    this.boxes.push(box);
+    this.changed = true;
+    return box;
+  }
+
   move(name: string, x: number, y: number): void {
     const b = this.get(name);
     if (!b) return;
@@ -108,7 +131,7 @@ export class LayoutModel {
 
   /** Removes the lists that are not in `keep` (tables that are gone); not a user change. */
   retain(keep: string[]): void {
-    for (let i = this.boxes.length - 1; i >= 0; i--) if (!keep.some(k => same(k, this.boxes[i].name))) this.boxes.splice(i, 1);
+    for (let i = this.boxes.length - 1; i >= 0; i--) if (!keep.some(k => same(k, this.boxes[i].table ?? this.boxes[i].name))) this.boxes.splice(i, 1);
   }
 
   clear(): void {

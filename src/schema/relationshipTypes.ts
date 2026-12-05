@@ -32,7 +32,7 @@ export type RelationshipKind = 'one-to-many' | 'one-to-one' | 'indeterminate';
 
 /** Where the Relationships window shows each table's field list. */
 export interface RelationshipLayout {
-  tables: { name: string; x: number; y: number; width: number; height: number }[];
+  tables: { name: string; /** The real table of a copy of a list (self-joins). */ table?: string; x: number; y: number; width: number; height: number }[];
 }
 
 /** What the Relationships window needs. Implemented by RelationshipStore (src/schema/relationships.ts). */

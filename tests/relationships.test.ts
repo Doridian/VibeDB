@@ -48,6 +48,18 @@ describe.each(BACKENDS)('relationships on %s', (_name, make) => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  it('a table related to itself is a foreign key on the real table', async () => {
+    await schema.create({ name: 'Staff', fields: [newField('ID', 'autonumber'), newField('Name'), newField('BossID', 'number')], indexes: [{ name: 'PrimaryKey', primary: true, fields: [{ name: 'ID' }] }] });
+    await vdb.execute("INSERT INTO Staff (Name, BossID) VALUES ('Ada', NULL)");
+    const r = rel({ name: 'Boss', table: 'Staff', foreignTable: 'Staff', fields: [{ field: 'ID', foreignField: 'BossID' }], cascadeDelete: true });
+    await rels.save(r);
+    expect((await rels.list()).find(x => x.name === 'Boss')).toMatchObject({ table: 'Staff', foreignTable: 'Staff', enforce: true });
+    await vdb.execute("INSERT INTO Staff (Name, BossID) VALUES ('Bob', 1)");
+    expect(await errNo(vdb.execute("INSERT INTO Staff (Name, BossID) VALUES ('Eve', 99)"))).not.toBe(-1);
+    await vdb.execute('DELETE FROM Staff WHERE ID = 1');
+    expect((await vdb.query('SELECT COUNT(*) FROM Staff')).rows[0][0]).toBe(0);
+  });
+
   it('enforces referential integrity with a real foreign key, with cascades', async () => {
     expect(await rels.kind(rel())).toBe('one-to-many');
     expect(await rels.problems(rel())).toEqual([]);
@@ -123,10 +135,10 @@ it('programs going through CurrentDb are held to enforced relationships too', as
     'Sub Main()',
     '  On Error Resume Next',
     '  CurrentDb.Execute "INSERT INTO Orders (CustomerID) VALUES (42)"',
-    '  Debug.Print Err.Number <> 0',
+    '  Debug.Print Err.Number',
     'End Sub',
   ].join('\n'));
-  expect(out).toBe('True\n');
+  expect(out).toBe(' 3201 \n');   // the connection enforces foreign keys from db_open on
   await db.close();
   fs.rmSync(dir, { recursive: true, force: true });
 });

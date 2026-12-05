@@ -118,9 +118,9 @@ class RelationshipsView implements RelationshipsWindow {
   /** Opens with the saved layout plus every table that is in a relationship; asks for tables when there is nothing to show. */
   async load(): Promise<void> {
     const [layout] = await Promise.all([this.api.layout(), this.readData()]);
-    const known = layout.tables.filter(t => this.tableNames.some(n => same(n, t.name)));
+    const known = layout.tables.filter(t => this.tableNames.some(n => same(n, t.table ?? t.name)));
     for (const t of known) {
-      await this.def(t.name);
+      await this.def(t.table ?? t.name);
       this.model.boxes.push({ ...t });
     }
     for (const t of allTables(this.rels)) await this.addTable(t);
@@ -133,7 +133,7 @@ class RelationshipsView implements RelationshipsWindow {
     this.defs.clear();
     await this.readData();
     this.model.retain(this.tableNames);
-    for (const b of this.model.boxes) await this.def(b.name);
+    for (const b of this.model.boxes) await this.def(b.table ?? b.name);
     this.render();
   }
 
@@ -151,14 +151,15 @@ class RelationshipsView implements RelationshipsWindow {
   }
 
   private fieldNames(table: string): string[] {
-    return this.defs.get(key(table))?.fields.map(f => f.name) ?? [];
+    return this.defs.get(key(this.model.tableOf(table)))?.fields.map(f => f.name) ?? [];
   }
 
-  /** Puts `table` on the canvas unless it is there (or does not exist). */
-  private async addTable(table: string): Promise<ListBox | null> {
+  /** Puts `table` on the canvas unless it is there (or does not exist); `copy`: a table already there gets a further list ("Customers_1"). */
+  private async addTable(table: string, copy = false): Promise<ListBox | null> {
     const name = this.tableNames.find(n => same(n, table));
     if (!name) return null;
     await this.def(name);
+    if (copy && this.model.get(name)) return this.model.addCopy(name, this.fieldNames(name).length);
     return this.model.add(name, this.fieldNames(name).length).box;
   }
 
@@ -177,14 +178,16 @@ class RelationshipsView implements RelationshipsWindow {
   }
 
   private listEl(b: ListBox): HTMLElement {
-    const def = this.defs.get(key(b.name));
-    const pk = new Set((def ? primaryKey(def)?.fields ?? [] : []).map(f => key(f.name)));
+    const def = this.defs.get(key(b.table ?? b.name));
+    // fields of the primary key are bold, and so are those of a unique index (they can be the "one" side of a relationship)
+    const pk = new Set((def?.indexes ?? []).filter(ix => ix.primary || ix.unique).flatMap(ix => ix.fields.map(f => key(f.name))));
+    const primary = new Set((def ? primaryKey(def)?.fields ?? [] : []).map(f => key(f.name)));
     const row = (name: string, cls = '') => {
       const r = h('div', { class: `rel-field ${cls}`, dataset: { field: name } }, name);
       if (name !== '*') r.addEventListener('mousedown', e => this.startFieldDrag(e, b.name, r));
       return r;
     };
-    const body = h('div', { class: 'rel-list-body' }, row('*'), ...this.fieldNames(b.name).map(n => row(n, pk.has(key(n)) ? 'rel-key' : '')));
+    const body = h('div', { class: 'rel-list-body' }, row('*'), ...this.fieldNames(b.name).map(n => row(n, `${pk.has(key(n)) ? 'rel-key' : ''}${pk.has(key(n)) && !primary.has(key(n)) ? ' rel-unique' : ''}`)));
     body.addEventListener('scroll', () => this.drawLines());
     const title = h('div', { class: 'rel-list-title', title: b.name }, b.name);
     title.addEventListener('mousedown', e => this.startMove(e, b.name));
@@ -212,31 +215,43 @@ class RelationshipsView implements RelationshipsWindow {
     this.lines.replaceChildren(...this.rels.flatMap(r => this.linkEl(r) ?? []));
   }
 
-  /** The row (0 is "*") of `field` in `table`'s list, and that list's scroll offset. */
-  private end(table: string, field: string): { box: ListBox; row: number; scroll: number } | null {
-    const box = this.model.get(table);
-    if (!box) return null;
-    const i = this.fieldNames(table).findIndex(n => same(n, field));
-    const body = this.lists.get(key(table))?.querySelector<HTMLElement>('.rel-list-body');
+  /** The row (0 is "*") of `field` in the list `box`, and that list's scroll offset. */
+  private end(box: ListBox, field: string): { box: ListBox; row: number; scroll: number } {
+    const i = this.fieldNames(box.name).findIndex(n => same(n, field));
+    const body = this.lists.get(key(box.name))?.querySelector<HTMLElement>('.rel-list-body');
     return { box, row: i + 1, scroll: body?.scrollTop ?? 0 };
   }
 
+  /** The lists a relationship runs between: a table related to itself runs from the table's list to its first copy. */
+  private endBoxes(r: Relationship): { a: ListBox; b: ListBox } | null {
+    const as = this.model.boxesOf(r.table), bs = this.model.boxesOf(r.foreignTable);
+    if (!as.length || !bs.length) return null;
+    if (same(r.table, r.foreignTable)) return { a: as[0], b: as[1] ?? as[0] };
+    return { a: as[0], b: bs[0] };
+  }
+
   private linkEl(r: Relationship): SVGGElement | null {
-    const f = r.fields[0];
-    const a = f && this.end(r.table, f.field), b = f && this.end(r.foreignTable, f.foreignField);
-    if (!a || !b) return null;
-    const route = joinRoute(a, b);
-    const d = route.points.map((p, i) => `${i ? 'L' : 'M'}${p.x} ${p.y}`).join(' ');
+    const boxes = this.endBoxes(r);
+    if (!boxes || !r.fields.length) return null;
     const g = svgEl('g', { class: `rel-link${this.selectedLine && same(this.selectedLine, r.name) ? ' rel-selected' : ''}`, 'data-name': r.name });
-    g.append(svgEl('path', { class: 'rel-line', d }), svgEl('path', { class: 'rel-line-hit', d }));
-    if (r.enforce) {
-      const many = this.kinds.get(r.name) !== 'one-to-one';
-      g.append(this.mark('1', route.start), this.mark(many ? '∞' : '1', route.end));
+    const hits: SVGElement[] = [];
+    // one line for every pair of fields; the 1 and the infinity sign go on the first
+    r.fields.forEach((f, k) => {
+      const route = joinRoute(this.end(boxes.a, f.field), this.end(boxes.b, f.foreignField));
+      const d = route.points.map((p, i) => `${i ? 'L' : 'M'}${p.x} ${p.y}`).join(' ');
+      const hit = svgEl('path', { class: 'rel-line-hit', d });
+      hits.push(hit);
+      g.append(svgEl('path', { class: 'rel-line', d }), hit);
+      if (k === 0 && r.enforce) {
+        const many = this.kinds.get(r.name) !== 'one-to-one';
+        g.append(this.mark('1', route.start), this.mark(many ? '∞' : '1', route.end));
+      }
+    });
+    for (const hit of hits) {
+      hit.addEventListener('mousedown', e => { e.stopPropagation(); this.selectLine(r.name); });
+      hit.addEventListener('dblclick', () => this.fire(this.editExisting(r)));
+      hit.addEventListener('contextmenu', e => this.onLineMenu(e as MouseEvent, r));
     }
-    const hit = g.querySelector('.rel-line-hit')!;
-    hit.addEventListener('mousedown', e => { e.stopPropagation(); this.selectLine(r.name); });
-    hit.addEventListener('dblclick', () => this.fire(this.editExisting(r)));
-    hit.addEventListener('contextmenu', e => this.onLineMenu(e as MouseEvent, r));
     return g;
   }
 
@@ -275,10 +290,10 @@ class RelationshipsView implements RelationshipsWindow {
   // -- mouse: moving, resizing, dragging fields ------------------------------------------------------------------------
 
   /** Follows the mouse until it is released; `move` gets the distance from where it went down. */
-  private track(e: MouseEvent, move: (dx: number, dy: number) => void, done?: (up: MouseEvent) => void): void {
+  private track(e: MouseEvent, move: (dx: number, dy: number, ev: MouseEvent) => void, done?: (up: MouseEvent) => void): void {
     e.preventDefault();
     const x0 = e.clientX, y0 = e.clientY;
-    const onMove = (ev: MouseEvent) => move(ev.clientX - x0, ev.clientY - y0);
+    const onMove = (ev: MouseEvent) => move(ev.clientX - x0, ev.clientY - y0, ev);
     const onUp = (ev: MouseEvent) => {
       this.doc.removeEventListener('mousemove', onMove, true);
       this.doc.removeEventListener('mouseup', onUp, true);
@@ -315,12 +330,24 @@ class RelationshipsView implements RelationshipsWindow {
 
   private startFieldDrag(e: MouseEvent, table: string, row: HTMLElement): void {
     if (e.button !== 0) return;
-    this.track(e, () => undefined, up => {
+    let over: HTMLElement | null = null;
+    const clearOver = () => { over?.classList.remove('rel-drop'); over = null; };
+    // the field under the mouse lights up while a field is dragged over it (not the one dragged from, nor the * row)
+    this.track(e, (dx, dy, ev) => {
+      if (Math.abs(dx) + Math.abs(dy) < DRAG_START) return;
+      const t = (ev.target as Element | null)?.closest<HTMLElement>('.rel-field') ?? null;
+      const ok = t && t !== row && t.dataset.field !== '*' ? t : null;
+      if (ok === over) return;
+      clearOver();
+      over = ok;
+      over?.classList.add('rel-drop');
+    }, up => {
+      clearOver();
       const target = (up.target as Element | null)?.closest<HTMLElement>('.rel-field');
       const list = target?.closest<HTMLElement>('.rel-list');
       const field = target?.dataset.field;
       if (!target || target === row || !list || !field || field === '*') return;
-      this.fire(this.createRelationship(table, row.dataset.field!, list.dataset.table!, field));
+      this.fire(this.createRelationship(this.model.tableOf(table), row.dataset.field!, this.model.tableOf(list.dataset.table!), field));
     });
   }
 
@@ -346,9 +373,9 @@ class RelationshipsView implements RelationshipsWindow {
       fieldsOf: t => this.fieldNames(t),
       kind: r => this.api.kind(r),
       problems: r => this.api.problems(r, original?.name),
+      commit: r => this.api.save(r, original?.name),
     });
     if (!saved) return;
-    await this.api.save(saved, original?.name);
     await this.readData();
     this.selectLine(saved.name);
   }
@@ -372,13 +399,13 @@ class RelationshipsView implements RelationshipsWindow {
 
   private async showTables(): Promise<void> {
     const names = await this.o.tables();
-    await showTableDialog(this.doc, names, picked => this.fire(this.show(picked)));
+    await showTableDialog(this.doc, names, picked => this.fire(this.show(picked, true)));
   }
 
-  /** Adds lists; a table that is already shown is just brought into view (and selected). */
-  private async show(tables: string[]): Promise<void> {
+  /** Adds lists; a table that is already shown is just brought into view (and selected), or with `copy` shown again as a copy ("Customers_1"). */
+  private async show(tables: string[], copy = false): Promise<void> {
     let last: ListBox | null = null;
-    for (const t of tables) last = (await this.addTable(t)) ?? last;
+    for (const t of tables) last = (await this.addTable(t, copy)) ?? last;
     this.render();
     if (last) {
       this.selectList(last.name);

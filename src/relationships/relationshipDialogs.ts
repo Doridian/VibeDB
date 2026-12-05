@@ -3,6 +3,7 @@
 import { createCombo, type Combo } from '@vb/ui98/combo';
 import { h } from '@vb/ui98/dom';
 import { messageBox98, showDialog98 } from '@vb/ui98/dialogs';
+import { parseDbError } from '../backend/vdbApi';
 import type { Relationship, RelationshipField, RelationshipKind } from '../schema/relationshipTypes';
 
 const TITLE = 'VibeDB';
@@ -57,27 +58,22 @@ export interface EditRelationshipOptions {
   kind(r: Relationship): Promise<RelationshipKind>;
   /** Why `r` cannot be saved (empty when it can). */
   problems(r: Relationship): Promise<string[]>;
+  /** Saves `r`. A throw is shown and the dialog stays open. Without it the dialog only validates. */
+  commit?(r: Relationship): Promise<void>;
 }
 
 interface Pair { primary: Combo; related: Combo }
 
 /**
  * Edit Relationships. Resolves with the relationship the user made (names kept from `initial`), or null when cancelled.
- * Problems are shown and the dialog comes back with what was entered.
+ * The dialog stays open while there are problems (or the save fails): the message is shown over it and the user fixes
+ * what was entered.
  */
 export async function editRelationshipDialog(doc: Document, o: EditRelationshipOptions): Promise<Relationship | null> {
-  let current = o.initial;
-  for (;;) {
-    const r = await showEdit(doc, o, current);
-    if (!r) return null;
-    current = r.relationship;
-    const problems = r.incomplete ? ['Select a field on both sides of every pair, or clear the pair.'] : await o.problems(current);
-    if (!problems.length) return current;
-    await messageBox98(doc, { prompt: problems.join('\n'), title: TITLE, buttons: 48 });
-  }
+  return showEdit(doc, o, o.initial);
 }
 
-async function showEdit(doc: Document, o: EditRelationshipOptions, start: Relationship): Promise<{ relationship: Relationship; incomplete: boolean } | null> {
+async function showEdit(doc: Document, o: EditRelationshipOptions, start: Relationship): Promise<Relationship | null> {
   let joinType = start.joinType;
   const kindText = h('span', { class: 'rel-kind' });
   const enforce = h('input', { type: 'checkbox', id: 'rel-enforce', checked: start.enforce });
@@ -146,12 +142,38 @@ async function showEdit(doc: Document, o: EditRelationshipOptions, start: Relati
       check(cascadeDelete, 'Cascade Delete Related Records', 'rel-sub')),
     h('div', { class: 'rel-dlg-foot' }, h('div', {}, 'Relationship Type: ', kindText), joinButton));
 
-  const result = await showDialog98(doc, {
+  let accepted: Relationship | null = null;
+  let busy = false;
+  const ok = async (button: HTMLButtonElement) => {
+    if (busy) return;
+    busy = true;
+    try {
+      const { relationship, incomplete } = collect();
+      const problems = incomplete ? ['Select a field on both sides of every pair, or clear the pair.'] : await o.problems(relationship);
+      if (problems.length) {
+        await messageBox98(doc, { prompt: problems.join('\n'), title: TITLE, buttons: 48 });
+        return;
+      }
+      if (o.commit) {
+        try {
+          await o.commit(relationship);
+        } catch (e) {
+          await messageBox98(doc, { prompt: parseDbError(e).message, title: TITLE, buttons: 16 });
+          return;
+        }
+      }
+      accepted = relationship;
+      (button.parentElement!.querySelector('button:last-child') as HTMLButtonElement).click();   // closes the dialog (its Cancel button)
+    } finally {
+      busy = false;
+    }
+  };
+  await showDialog98(doc, {
     title: 'Edit Relationships', content,
     buttons: [
-      { label: o.isNew ? 'Create' : 'OK', value: 'ok', default: true },
+      { label: o.isNew ? 'Create' : 'OK', value: 'ok', default: true, action: b => void ok(b) },
       { label: 'Cancel', value: 'cancel', cancel: true },
     ],
   });
-  return result === 'ok' ? collect() : null;
+  return accepted;
 }

@@ -42,7 +42,10 @@ export async function renameTableInRelationships(run: SqlRunner, from: string, t
   }
   await writeRelationshipMeta(run, rels);
   const layout = await readJson<RelationshipLayout>(run, LAYOUT_KEY, { tables: [] });
-  for (const t of layout.tables) if (lc(t.name) === lc(from)) t.name = to;
+  for (const t of layout.tables) {
+    if (t.table !== undefined) { if (lc(t.table) === lc(from)) t.table = to; }
+    else if (lc(t.name) === lc(from)) t.name = to;
+  }
   await writeJson(run, LAYOUT_KEY, layout);
 }
 
