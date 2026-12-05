@@ -147,7 +147,7 @@ function ordersForm(): FormDef {
   b.add('Label', 'Title', 'formHeader', 120, 80, 3000, 400, { Caption: 'Orders', Font: TITLE_FONT });
   b.field('OrderID', 'Order ID:', 120, { width: 900 });
   b.field('CustomerID', 'Customer:', 435, {
-    type: 'ComboBox', width: 3200,
+    type: 'ComboBox', width: 2700,
     props: { RowSource: 'SELECT CustomerID, CompanyName FROM Customers ORDER BY CompanyName', ColumnCount: 2, ColumnWidths: '0;2880', BoundColumn: 1, LimitToList: true },
   });
   b.field('EmployeeID', 'Salesperson:', 750, {

@@ -207,7 +207,7 @@ export class FormRuntime {
     for (const ctl of this.ctls) {
       ctl.field = ctl.fieldName && this.data ? this.data.fields.find(f => lc(f.name) === lc(ctl.fieldName!)) ?? null : null;
     }
-    await this.applyScope(false);
+    await this.applyScope(true);
   }
 
   private linkValues(): { field: string; value: DbValue }[] | undefined {
@@ -298,7 +298,7 @@ export class FormRuntime {
     const doc = this.env.mdiHost.ownerDocument;
     const width = px(this.props.Width) + (this.props.RecordSelectors && this.view !== 'datasheet' ? SELECTOR_W : 0);
     const visibleSections = SECTION_ORDER.filter(k => section(this.def, k).enabled && section(this.def, k).visible && (k === 'formHeader' || k === 'detail' || k === 'formFooter'));
-    const height = visibleSections.reduce((n, k) => n + px(section(this.def, k).height) * (k === 'detail' && this.view === 'continuous' ? 4 : 1), 0);
+    const height = visibleSections.reduce((n, k) => n + px(section(this.def, k).height) * (k === 'detail' && this.view === 'continuous' ? 10 : 1), 0);
     this.root = h('div', { class: 'vfr' });
     if (container) {
       container.append(this.root);
@@ -632,6 +632,7 @@ export class FormRuntime {
 
   ctl(name: string): Ctl | undefined { return this.byName.get(lc(name)); }
   ctlAt(i: number): Ctl | undefined { return this.ctls[i]; }
+  allCtls(): readonly Ctl[] { return this.ctls; }
   hasField(name: string): boolean { return !!this.data?.fields.some(f => lc(f.name) === lc(name)); }
   private fieldDef(name: string): FieldDef | undefined { return this.data?.fields.find(f => lc(f.name) === lc(name)); }
 
@@ -873,6 +874,7 @@ export class FormRuntime {
   async saveRecord(): Promise<boolean> {
     if (!this.dirty || !this.data) return true;
     if (this.activeCtl && !(await this.commitControl(this.activeCtl))) return false;
+    for (const c of this.ctls) if (c.pending && !(await this.commitControl(c))) return false;
     if (await this.fireCancel('Form', 'BeforeUpdate')) return false;
     const data = this.data, adding = this.isNewRecord;
     const record: Record<string, DbValue> = {};
@@ -929,15 +931,14 @@ export class FormRuntime {
   setValueFromCode(ctl: Ctl, v: VBValue): void | Promise<void> {
     if (ctl.calc) throw new Error('2448|You can\'t assign a value to this object.');
     if (ctl.field) {
-      return (async () => {
-        if (!this.editable) throw new Error('2448|You can\'t assign a value to this object.');
-        if (!(await this.makeDirty())) return;
-        ctl.pending = null;
-        this.buffer[ctl.field!.name] = v === Null || v === Empty ? null : toDb(v, kindOf(ctl.field!));
-        this.paint(ctl);
-        await this.recalc();
-        this.refreshAll();
-      })();
+      // a value set by code: the record is dirty at once (no Dirty event, as in the classic tool)
+      if (!this.editable) throw new Error('2448|You can\'t assign a value to this object.');
+      this.dirty = true;
+      ctl.pending = null;
+      this.buffer[ctl.field.name] = v === Null || v === Empty ? null : toDb(v, kindOf(ctl.field));
+      this.paint(ctl);
+      this.refreshAll();
+      return this.recalc();
     }
     ctl.pending = null;
     ctl.value = v;
@@ -947,14 +948,13 @@ export class FormRuntime {
   }
 
   setFieldFromCode(name: string, v: VBValue): Promise<void> {
-    return (async () => {
-      const f = this.fieldDef(name)!;
-      if (!(await this.makeDirty())) return;
-      this.buffer[f.name] = v === Null || v === Empty ? null : toDb(v, kindOf(f));
-      for (const c of this.ctls) if (c.field === f) this.paint(c);
-      await this.recalc();
-      this.refreshAll();
-    })();
+    const f = this.fieldDef(name)!;
+    if (!this.editable) throw new Error('2448|You can\'t assign a value to this object.');
+    this.dirty = true;
+    this.buffer[f.name] = v === Null || v === Empty ? null : toDb(v, kindOf(f));
+    for (const c of this.ctls) if (c.field === f) this.paint(c);
+    this.refreshAll();
+    return this.recalc();
   }
 
   /** Me.Dirty = False: the record is saved (error 2101 when it cannot be). */

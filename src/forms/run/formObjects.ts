@@ -29,7 +29,7 @@ export class FormObject implements VBObject {
     const rt = this.rt, l = lc(name);
     switch (l) {
       case 'controls': {
-        if (!args.length) return this;
+        if (!args.length) return new ControlsObject(this);
         const key = args[0];
         const n = typeof key === 'number' ? rt.ctlAt(key)?.name : toStr(key);
         const c = n !== undefined ? rt.ctl(n) : undefined;
@@ -57,11 +57,11 @@ export class FormObject implements VBObject {
       case 'navigationbuttons': return rt.props.NavigationButtons;
       case 'defaultview': return ({ single: 0, continuous: 1, datasheet: 2 } as const)[rt.props.DefaultView];
       case 'currentrecord': return rt.cur + 1;
-      case 'parent': return rt.parent?.obj ?? Nothing;
+      case 'parent': return rt.parent ? (args.length ? rt.parent.obj.getMember('Controls', args) : rt.parent.obj) : Nothing;
       case 'visible': return true;
       case 'painting': return true;
       case 'hwnd': return 0;
-      case 'form': return this;
+      case 'form': return args.length ? this.getMember('Controls', args) : this;
       case 'activecontrol': return rt.activeCtl?.obj ?? Nothing;
       case 'vdbagg': return rt.aggregate(toNumber(args[0]));
     }
@@ -123,6 +123,22 @@ export class FormObject implements VBObject {
   }
 }
 
+/** Me.Controls: Item(name or index) and Count. */
+class ControlsObject implements VBObject {
+  readonly vbTypeName = 'Controls';
+  readonly defaultMember = 'Item';
+  constructor(private readonly form: FormObject) {}
+  hasMember(name: string): boolean { return ['item', 'count'].includes(lc(name)); }
+  getMember(name: string, args: VBValue[]): VBValue {
+    if (lc(name) === 'count') return this.form.rt.def.controls.length;
+    if (!args.length) throw new VBRuntimeError(450);
+    return this.form.getMember('Controls', args);
+  }
+  setMember(): void { throw new VBRuntimeError(438); }
+  callMethod(name: string, args: VBValue[]): VBValue { return this.getMember(name, args); }
+  items(): VBObject[] { return this.form.rt.allCtls().map(c => c.obj); }
+}
+
 const CTL_PROPS = new Set([
   'value', 'text', 'oldvalue', 'visible', 'enabled', 'locked', 'caption', 'name', 'controlsource', 'backcolor', 'forecolor',
   'left', 'top', 'width', 'height', 'tag', 'listindex', 'listcount', 'column', 'itemdata', 'rowsource', 'form', 'defaultvalue',
@@ -153,11 +169,11 @@ export class ControlObj implements VBObject {
       case 'oldvalue': return rt.ctlOldValue(c);
       case 'name': return c.name;
       case 'controltype': return CONTROL_TYPE[c.c.type] ?? 0;
-      case 'parent': return rt.obj;
+      case 'parent': return args.length ? rt.obj.getMember('Controls', args) : rt.obj;
       case 'form': {
         const child = rt.subform(c);
         if (!child) throw new VBRuntimeError(2467, 'The expression you entered refers to an object that is closed or doesn\'t exist.');
-        return child.obj;
+        return args.length ? child.obj.getMember('Controls', args) : child.obj;   // Child.Form!Field parses as Child.Form("Field")
       }
       case 'column': return rt.column(c, toNumber(args[0]), args.length > 1 ? toNumber(args[1]) : undefined);
       case 'listcount': return rt.listRows(c).length;

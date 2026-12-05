@@ -44,10 +44,13 @@ src/
                      the Query Design view (design/)
   forms/             the stored form (formModel.ts, shared with the runtime); design/: Form Design (DOM-free operations in
                      designOps.ts, property sheet data in propertyDefs.ts, event signatures and stubs in eventProcs.ts, the
-                     window in formDesign.ts, palettes, Form Wizard, the shell glue in formShell.ts)
+                     window in formDesign.ts, palettes, Form Wizard, the shell glue in formShell.ts); run/: Form view
+                     (formRuntime.ts: records, buffer, events, views; formObjects.ts: Me and its controls; formModule.ts +
+                     calc.ts: calculated controls as hidden VBA functions; toVb.ts: controls as VibeBasic ControlDefs for its
+                     renderer; formRecords.ts: record source, Filter/OrderBy/link scope)
   demo/              the Vibe Traders sample database (vibeTraders.ts), built through the stores; Help > Sample Database
   shell/             main window, Database Window, icons
-  vba/               AccessSession (RunSession + CurrentDb), the module workspace (code windows, Run Sub, form modules)
+  vba/               AccessSession (RunSession + CurrentDb + open forms), the module workspace (code windows, Run Sub, form modules, openForm)
   dev/               browser harness (sql.js); not part of the production build
 src-tauri/           the Tauri crate; compiles VibeBasic's Rust modules in by #[path] and adds src/vdb.rs
 vendor/vibebasic/    VibeBasic (our fork's `vibedb` branch: a release tag plus our patches); imported as `@vb/...`
@@ -70,3 +73,9 @@ vendor/vibebasic/    VibeBasic (our fork's `vibedb` branch: a release tag plus o
   changes rebuild the table in one transaction (`SchemaStore.alter`); `planAlter` lists what would be lost first.
 - The program's database connections (VibeBasic's `db_*`) are closed at the end of every run; the designer's own
   connection (`vdb_*`) is separate for that reason. Both use WAL on the same file.
+- **Forms in Form view** (`src/forms/run/`): opening a form starts a program through VbaWorkspace's RunController (so the
+  error dialog, break mode and breakpoints work) with every form's module compiled in as a form module `Form_<name>`
+  (the code window's text when the workspace has it open, else FormDef.code), a companion `VdbCalc_<name>` module with
+  the calculated controls' functions (same `Me`), and a `Nz` helper module. The program keeps
+  running while a form is open; further forms open in the same session. Controls are VibeBasic's `renderControl` views in
+  our own window; `FormRuntime` owns records, buffer and events, and `Me` / controls are our own VBObjects.
