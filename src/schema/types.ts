@@ -79,6 +79,16 @@ export interface IndexDef {
   ignoreNulls?: boolean;
 }
 
+/** How the Datasheet view shows a table (saved with the table, never part of its SQL structure). */
+export interface DatasheetLayout {
+  /** Column widths in pixels by field name. */
+  widths?: Record<string, number>;
+  /** Hidden field names. */
+  hidden?: string[];
+  /** Frozen field names (kept at the left, in this order). */
+  frozen?: string[];
+}
+
 export interface TableDef {
   name: string;
   fields: FieldDef[];
@@ -87,6 +97,7 @@ export interface TableDef {
   description?: string;
   validationRule?: string;
   validationText?: string;
+  datasheet?: DatasheetLayout;
 }
 
 /** The primary key index, if any. */

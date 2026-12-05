@@ -15,7 +15,7 @@ import {
   inferField, indexSqlName, q, rowidField, validateTableDef,
 } from './ddl';
 import { relationshipsUsing, renameFieldsInRelationships, renameTableInRelationships } from './relationships';
-import { TEXT_SIZE_DEFAULT, normalizeField, primaryKey, type FieldDef, type IndexDef, type TableDef } from './types';
+import { TEXT_SIZE_DEFAULT, normalizeField, primaryKey, type DatasheetLayout, type FieldDef, type IndexDef, type TableDef } from './types';
 
 /** What vdb_tabledefs keeps per table (the structure comes from SQLite). */
 interface StoredMeta {
@@ -24,6 +24,7 @@ interface StoredMeta {
   description?: string;
   validationRule?: string;
   validationText?: string;
+  datasheet?: DatasheetLayout;
 }
 
 /** A foreign key as PRAGMA foreign_key_list reports it (one entry per key, columns in order). */
@@ -155,6 +156,7 @@ export class SchemaStore {
     if (meta?.description) def.description = meta.description;
     if (meta?.validationRule) def.validationRule = meta.validationRule;
     if (meta?.validationText) def.validationText = meta.validationText;
+    if (meta?.datasheet) def.datasheet = meta.datasheet;
     return def;
   }
 
@@ -247,6 +249,7 @@ export class SchemaStore {
     if (t.description) meta.description = t.description;
     if (t.validationRule) meta.validationRule = t.validationRule;
     if (t.validationText) meta.validationText = t.validationText;
+    if (t.datasheet && (t.datasheet.hidden?.length || t.datasheet.frozen?.length || Object.keys(t.datasheet.widths ?? {}).length)) meta.datasheet = t.datasheet;
     await run.execute(
       'INSERT INTO vdb_tabledefs (name, def, modified) VALUES (?, ?, ?) ON CONFLICT (name) DO UPDATE SET name = excluded.name, def = excluded.def, modified = excluded.modified',
       [t.name, JSON.stringify(meta), new Date().toISOString()]);
@@ -258,7 +261,16 @@ export class SchemaStore {
       const cur = await this.read(tx, t.name);
       if (!cur) throw fail(3011, `The table '${t.name}' does not exist.`);
       if (!sameStructure(cur, { ...t, name: cur.name })) throw new Error('This change needs the table to be rebuilt: use alter().');
-      await this.saveMeta(tx, { ...t, name: cur.name });
+      await this.saveMeta(tx, { ...t, name: cur.name, datasheet: t.datasheet ?? cur.datasheet });
+    });
+  }
+
+  /** Saves how the Datasheet view shows `table` (widths, hidden and frozen columns); nothing else changes. */
+  async saveDatasheetLayout(table: string, layout: DatasheetLayout): Promise<void> {
+    await this.db.transaction(async tx => {
+      const cur = await this.read(tx, table);
+      if (!cur) throw fail(3011, `The table '${table}' does not exist.`);
+      await this.saveMeta(tx, { ...cur, datasheet: layout });
     });
   }
 
@@ -579,7 +591,23 @@ function cleanDef(t: TableDef, cur?: TableDef): TableDef {
   const indexes = t.indexes.map(ix => ({
     ...ix, fields: ix.fields.map(x => ({ ...x, name: names.has(lc(x.name)) ? x.name : renamed.get(lc(x.name)) ?? x.name })),
   }));
-  return { ...t, fields, indexes };
+  return { ...t, fields, indexes, ...datasheetOf(t, cur, renamed, names) };
+}
+
+/** The Datasheet layout carried over to the altered table (the design view does not edit it): fields renamed or deleted followed. */
+function datasheetOf(t: TableDef, cur: TableDef | undefined, renamed: Map<string, string>, names: Set<string>): { datasheet?: DatasheetLayout } {
+  const src = t.datasheet ?? cur?.datasheet;
+  if (!src) return {};
+  const map = (n: string): string | undefined => {
+    if (names.has(lc(n))) return n;
+    const r = renamed.get(lc(n));
+    return r !== undefined && names.has(lc(r)) ? r : undefined;
+  };
+  const out: DatasheetLayout = {};
+  if (src.widths) out.widths = Object.fromEntries(Object.entries(src.widths).flatMap(([k, v]) => { const n = map(k); return n === undefined ? [] : [[n, v]]; }));
+  if (src.hidden) out.hidden = src.hidden.map(map).filter((n): n is string => n !== undefined);
+  if (src.frozen) out.frozen = src.frozen.map(map).filter((n): n is string => n !== undefined);
+  return { datasheet: out };
 }
 
 /** True when `a` and `b` make the same SQL (so only descriptive properties differ). */
