@@ -33,7 +33,7 @@ async function nameProblem(name: string, store: SchemaStore): Promise<string | n
 }
 
 /** Asks until the name is usable (or the user gives up). */
-async function chooseName(store: SchemaStore, p: SavePrompts): Promise<string | null> {
+export async function chooseName(store: SchemaStore, p: SavePrompts): Promise<string | null> {
   let suggestion = await freshTableName(store);
   for (;;) {
     const name = await p.askName(suggestion);

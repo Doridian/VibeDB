@@ -20,6 +20,8 @@ import { DatabaseWindow, type Category, type CreateHow } from './databaseWindow'
 import { ICONS } from './icons';
 import { openDatasheet, type Datasheet } from '../datasheet/datasheet';
 import { openTableDesign, type TableDesign } from '../tableDesign/tableDesign';
+import { openDataEntry } from '../tableDesign/dataEntry';
+import { openTableWizard } from '../tableDesign/tableWizard';
 import { RecentFiles } from './recentFiles';
 import './shell.css';
 
@@ -304,7 +306,40 @@ export class Shell {
       return;
     }
     if (cat === 'table' && how === 'design') { await this.openDesign(null); return; }
+    if (cat === 'table' && how === 'data') { await this.openDataEntry(); return; }
+    if (cat === 'table' && how === 'wizard') { await this.openTableWizard(); return; }
     await this.notYet(how === 'wizard' ? `The ${cat} wizard` : COMING[cat]);
+  }
+
+  /** "Create table by entering data": a blank datasheet that becomes a table when saved. */
+  private async openDataEntry(): Promise<void> {
+    if (!this.vdb || !this.schema) return;
+    try {
+      await openDataEntry({
+        mdiHost: this.layout.mdiHost, schema: this.schema, vdb: this.vdb,
+        offset: this.tableWindows.size + this.designWindows.size,
+        onSaved: () => { this.showDatabaseWindowCategory('table'); },
+        onError: e => void this.showError(e),
+      });
+    } catch (e) {
+      await this.showError(e);
+    }
+  }
+
+  /** "Create table by using wizard". */
+  private async openTableWizard(): Promise<void> {
+    if (!this.vdb || !this.schema) return;
+    try {
+      await openTableWizard({
+        doc: this.layout.mdiHost.ownerDocument, schema: this.schema,
+        onCreated: (name, view) => {
+          this.showDatabaseWindowCategory('table');
+          if (view === 'design') void this.openDesign(name); else void this.open('table', name);
+        },
+      });
+    } catch (e) {
+      await this.showError(e);
+    }
   }
 
   /** Table Design for `name` (null: a new table); a design window already open for it comes to the front. */

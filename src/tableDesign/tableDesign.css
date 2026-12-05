@@ -60,3 +60,29 @@
 .td-tp-row { display: flex; align-items: center; gap: 6px; }
 .td-tp-row > span { flex: none; width: 100px; }
 .td-tp .td-in { flex: 1; background: #fff; box-shadow: var(--w98-sunken); height: 21px; }
+
+/* Create table by entering data */
+.de-grid { border-collapse: collapse; table-layout: fixed; min-width: 100%; width: max-content; }
+.de-grid th { position: sticky; top: 0; z-index: 1; background: var(--w98-face); box-shadow: var(--w98-raised); padding: 1px 4px; font-weight: normal; text-align: left; height: 17px; width: 90px; cursor: default; }
+.de-grid th.td-sel { width: 22px; }
+.de-grid td { border: 1px solid #c0c0c0; padding: 0; height: 19px; }
+.de-grid td.td-sel { background: var(--w98-face); box-shadow: var(--w98-raised); border: none; }
+.de-grid .td-in { width: 100%; box-sizing: border-box; height: 18px; border: 0; box-shadow: none; background: transparent; padding: 0 3px; font: inherit; }
+.de-grid .td-in:focus { outline: 1px dotted #000; outline-offset: -2px; }
+.de-grid .de-rename { background: #fff; }
+
+/* Table Wizard */
+.tw { width: 520px; height: 250px; }
+.tw-page { display: flex; flex-direction: column; gap: 8px; height: 100%; box-sizing: border-box; }
+.tw-text { line-height: 14px; max-width: 500px; }
+.tw-cols { display: flex; gap: 8px; flex: 1; min-height: 0; }
+.tw-col { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.tw-movers { flex: none; width: 36px; justify-content: center; align-items: stretch; gap: 6px; }
+.tw-move { min-width: 0; padding: 0; }
+.tw-list { flex: 1; min-height: 0; overflow: auto; background: #fff; box-shadow: var(--w98-sunken); padding: 1px; outline: none; }
+.tw-item { padding: 0 2px; line-height: 15px; cursor: default; white-space: nowrap; }
+.tw-item.selected { background: #000080; color: #fff; }
+.tw-foot { display: flex; justify-content: flex-end; }
+.tw-name { width: 100%; box-sizing: border-box; height: 21px; background: #fff; box-shadow: var(--w98-sunken); border: 0; padding: 2px 4px; font: inherit; }
+.tw-radio { display: flex; align-items: center; gap: 4px; margin-left: 12px; }
+.tw-keybox .cb98 { width: 220px; height: 21px; }
