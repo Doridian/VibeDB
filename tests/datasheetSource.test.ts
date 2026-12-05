@@ -49,6 +49,13 @@ describe('DatasheetData over a SELECT', () => {
     await d.removeFilterSort();
     await d.addFilter({ field: 'Name', value: '0%', like: 'any', exclude: true });
     expect(d.count).toBe(3);
+    await d.removeFilterSort();
+    await d.setForm([{ Name: 'x*' }, { Age: '>= 30' }]);
+    expect(d.filtered).toBe(true);
+    expect(d.count).toBe(3);   // Name x* (x50%_) or Age >= 30 (c, 50%_off, x50%_)
+    await expect(d.setForm([{ Age: '>abc' }])).rejects.toThrow();
+    await d.removeFilterSort();
+    expect(d.filtered).toBe(false);
     await expect(d.insert({ Name: 'x' })).rejects.toThrow(/not updateable/);
   });
 });

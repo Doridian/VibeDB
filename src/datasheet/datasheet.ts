@@ -12,6 +12,9 @@ import type { DbValue } from '../backend/vdbApi';
 import { DatasheetData, replaceText, type DatasheetSource } from './datasheetData';
 import { DatasheetGrid } from './grid';
 import { openFindWindow, type FindRequest, type FindWindow } from './findDialog';
+import { messageBox98 } from '@vb/ui98/dialogs';
+import { CriterionError } from './filterForm';
+import { showFilterForm } from './filterFormDialog';
 import { showColumnsDialog } from './columnsDialog';
 import './datasheet.css';
 
@@ -26,6 +29,7 @@ export interface Datasheet {
 interface Commands {
   save(): void; sortAsc(): void; sortDesc(): void; filterSelection(): void; filterExclude(): void; removeFilter(): void;
   hideColumns(): void; unhideColumns(): void; freezeColumns(): void; unfreezeAll(): void;
+  filterForm(): void;
   find(): void; newRecord(): void; deleteRecord(): void;
 }
 
@@ -60,6 +64,7 @@ export async function openDatasheet(o: DatasheetOptions): Promise<Datasheet> {
     filterSelection: () => selectionFilter(false),
     filterExclude: () => selectionFilter(true),
     removeFilter: () => requery(() => data.removeFilterSort()),
+    filterForm: () => void grid.run(() => filterByForm()),
     find: () => void grid.run(() => find()),
     hideColumns: () => grid.hideSelected(),
     unhideColumns: () => void grid.run(async () => {
@@ -108,6 +113,7 @@ export async function openDatasheet(o: DatasheetOptions): Promise<Datasheet> {
         { label: 'Filter By &Selection', action: cmd.filterSelection, enabled: onRecord },
         { label: 'Filter E&xcluding Selection', action: cmd.filterExclude, enabled: onRecord });
     }
+    items.push({ label: 'Filter &By Form...', action: cmd.filterForm });
     if (where === 'header') {
       items.push({ separator: true },
         { label: '&Hide Columns', action: cmd.hideColumns },
@@ -119,6 +125,27 @@ export async function openDatasheet(o: DatasheetOptions): Promise<Datasheet> {
       { separator: true }, { label: '&Find...', shortcut: 'Ctrl+F', action: cmd.find });
     if (where === 'cell') items.push({ separator: true }, { label: 'De&lete Record', action: cmd.deleteRecord, enabled: () => writable() && onRecord() });
     popupMenu(doc, e.clientX, e.clientY, items);
+  }
+
+  async function filterByForm(): Promise<void> {
+    if (!await grid.leaveRecord()) return;
+    const fields = grid.fields.map(f => ({ name: f.name, caption: f.caption || f.name }));
+    let tabs = data.formTabs;
+    for (;;) {
+      const r = await showFilterForm(doc, fields, tabs, field() ?? '');
+      if (!r) break;
+      try {
+        if (r.action === 'remove') await data.setForm([]); else await data.setForm(r.tabs);
+      } catch (e) {
+        if (!(e instanceof CriterionError)) throw e;
+        tabs = r.action === 'apply' ? r.tabs : [];
+        await messageBox98(doc, { prompt: e.message, title: 'VibeDB', buttons: 48 });
+        continue;
+      }
+      await grid.reset();
+      break;
+    }
+    grid.focus();
   }
 
   let findWin: FindWindow | null = null;

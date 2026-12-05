@@ -11,6 +11,7 @@ import { inferField, q } from '../schema/ddl';
 import { displayText, parseInput, type ParseResult } from '../schema/fieldValues';
 import type { SchemaStore } from '../schema/schemaStore';
 import { primaryKey, type FieldDef, type TableDef } from '../schema/types';
+import { formWhere, type FormCriteria } from './filterForm';
 import { loadLookup, lookupRow, lookupText, type LookupList } from './lookup';
 
 export type RecordKey = DbValue[];
@@ -74,6 +75,8 @@ export class DatasheetData {
   layoutStorable = false;
   sort: SortOrder | null = null;
   filters: FilterTerm[] = [];
+  /** Filter By Form: the criteria per "Look for"/"Or" tab (empty: none). */
+  formTabs: FormCriteria[] = [];
   private identity: Identity = { cols: [], rowid: false };
   private lookups = new Map<number, LookupList>();
   /** The keys in order (keyed tables); a read-only table without keys has only a count. */
@@ -91,7 +94,7 @@ export class DatasheetData {
 
   get readOnly(): boolean { return this.readOnlyReason !== null; }
   get count(): number { return this.total; }
-  get filtered(): boolean { return this.filters.length > 0; }
+  get filtered(): boolean { return this.filters.length > 0 || this.formActive(); }
   get fields(): FieldDef[] { return this.def.fields; }
   lookup(col: number): LookupList | undefined { return this.lookups.get(col); }
 
@@ -176,9 +179,28 @@ export class DatasheetData {
     return f;
   }
 
+  private formCondition(tabs = this.formTabs): { sql: string; params: DbValue[] } | null {
+    return formWhere(this.def.fields, tabs, (f, text) => {
+      const l = this.lookups.get(this.def.fields.indexOf(f));
+      const row = l && lookupRow(l, text);
+      return row ? row[l.bound] : undefined;
+    });
+  }
+
+  private formActive(): boolean { try { return this.formCondition() !== null; } catch { return false; } }
+
+  /** Sets the Filter By Form criteria (throws CriterionError when one does not fit its field) and reads the records again. */
+  async setForm(tabs: FormCriteria[]): Promise<void> {
+    this.formCondition(tabs);
+    this.formTabs = tabs;
+    await this.requery();
+  }
+
   private whereSql(): { sql: string; params: DbValue[] } {
     const parts: string[] = [];
     const params: DbValue[] = [];
+    const form = this.formCondition();
+    if (form) { parts.push(`(${form.sql})`); params.push(...form.params); }
     for (const t of this.filters) {
       const f = this.col(t.field), c = q(f.name);
       if (t.like && typeof t.value === 'string') {
@@ -293,6 +315,7 @@ export class DatasheetData {
 
   async removeFilterSort(): Promise<void> {
     this.filters = [];
+    this.formTabs = [];
     this.sort = null;
     await this.requery();
   }
