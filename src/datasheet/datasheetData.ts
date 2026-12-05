@@ -11,6 +11,7 @@ import { inferField, q } from '../schema/ddl';
 import { displayText, parseInput, type ParseResult } from '../schema/fieldValues';
 import type { SchemaStore } from '../schema/schemaStore';
 import { primaryKey, type FieldDef, type TableDef } from '../schema/types';
+import { isPasswordMask, maskedText } from '../schema/inputMask';
 import { formWhere, type FormCriteria } from './filterForm';
 import { loadLookup, lookupRow, lookupText, type LookupList } from './lookup';
 
@@ -404,6 +405,12 @@ export class DatasheetData {
 
   /** What cell `col` shows for `v`: the lookup list's text, or the value through the field's Format. */
   cellText(col: number, v: DbValue): string {
+    const f = this.def.fields[col];
+    if (f?.inputMask && f.type === 'text' && v !== null && !this.lookups.has(col)) {
+      const masked = maskedText(f.inputMask, String(v));
+      // a Format overrides the mask's display (but never the Password mask)
+      if (masked !== null && (!f.format || isPasswordMask(f.inputMask))) return masked;
+    }
     const l = this.lookups.get(col);
     if (l && v !== null) {
       const t = lookupText(l, v);

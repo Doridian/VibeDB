@@ -78,3 +78,4 @@
 .ds-ffm-tabs { display: flex; gap: 0; padding-top: 2px; }
 .ds-ffm-tab { min-width: 0; min-height: 0; height: 18px; padding: 0 10px; }
 .ds-ffm-tab.selected { font-weight: bold; }
+.ds-editor.ds-password { -webkit-text-security: disc; }

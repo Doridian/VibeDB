@@ -7,6 +7,7 @@ import { h } from '@vb/ui98/dom';
 import { messageBox98, vbYes } from '@vb/ui98/dialogs';
 import type { DbValue } from '../backend/vdbApi';
 import { defaultFor, editText, validateField, validateRecord } from '../schema/fieldValues';
+import { deleteBack, deleteForward, emptyDisplay, fillFromText, firstSlot, fromStored, insertChar, parseMask, toStored, validateDisplay, type InputMask } from '../schema/inputMask';
 import type { DatasheetLayout, FieldDef } from '../schema/types';
 import { SELECTOR } from '../shell/icons';
 import type { DatasheetData } from './datasheetData';
@@ -79,6 +80,7 @@ export class DatasheetGrid {
     this.el.addEventListener('contextmenu', e => this.onContextMenu(e));
     this.editor.addEventListener('keydown', e => this.onKey(e));
     this.editor.addEventListener('input', () => this.onInput());
+    this.editor.addEventListener('paste', e => this.onPaste(e));
     this.dropButton.addEventListener('mousedown', e => { e.preventDefault(); e.stopPropagation(); this.toggleDropdown(); });
   }
 
@@ -330,6 +332,7 @@ export class DatasheetGrid {
     ed.style.width = `${this.widths[col]}px`;
     ed.classList.toggle('ds-num', this.rightAligned(col));
     ed.classList.toggle('ds-hidden', !f || f.type === 'yesno');
+    ed.classList.toggle('ds-password', this.isPassword(col));
     const lookup = f && !this.readOnlyCol(col) && this.data.lookup(col);
     this.dropButton.style.display = lookup ? '' : 'none';
     if (lookup) {
@@ -346,6 +349,8 @@ export class DatasheetGrid {
     if (!f || f.type === 'yesno') return '';
     if (f.type === 'autonumber') return v === null ? (row >= this.data.count ? '(AutoNumber)' : '') : String(v);
     if (f.type === 'ole' || this.data.lookup(col)) return this.data.cellText(col, v);
+    const mask = this.maskOf(col);
+    if (mask) return fromStored(mask, typeof v === 'string' ? v : v === null ? null : String(v));
     return editText(f, v);
   }
 
@@ -386,7 +391,12 @@ export class DatasheetGrid {
     const text = this.editor.value;
     if (text === this.fieldStart || this.readOnlyCol(this.cur.col)) return true;
     const f = this.fields[this.cur.col];
-    const r = this.data.parseCell(this.cur.col, text);
+    const mask = this.maskOf(this.cur.col);
+    if (mask) {
+      const bad = validateDisplay(mask, text, f.inputMask!);
+      if (bad) { await this.message(bad); return false; }
+    }
+    const r = mask ? this.data.parseCell(this.cur.col, toStored(mask, text) ?? '') : this.data.parseCell(this.cur.col, text);
     if (!r.ok) { await this.message(r.error); return false; }
     // Required is checked when the record is saved, so a field can be left empty for a moment
     const problem = r.value === null ? null : validateField(f, r.value);
@@ -574,6 +584,8 @@ export class DatasheetGrid {
       if (!this.warned) { this.warned = true; void this.message(this.data.readOnlyReason!).then(() => { this.warned = false; }); }
       return;
     }
+    const mask = this.maskOf(this.cur.col);
+    if (mask && this.maskKey(e, mask)) return;
     switch (e.key) {
       case 'Tab': next(e.shiftKey ? -1 : 1); return;
       case 'Enter':
@@ -706,6 +718,64 @@ export class DatasheetGrid {
     if (a === b || (a === 0 && b === v.length)) return null;
     const text = v.slice(a, b);
     return { text, like: a === 0 ? 'start' : b === v.length ? 'end' : 'any' };
+  }
+
+  /** The Input Mask the editor enforces in field `col` (a Text field with a mask, not the Password one), or null. */
+  private maskOf(col: number): InputMask | null {
+    const f = this.fields[col];
+    if (!f?.inputMask || f.type !== 'text' || this.data.lookup(col)) return null;
+    const m = parseMask(f.inputMask);
+    return m && !m.password ? m : null;
+  }
+
+  private isPassword(col: number): boolean {
+    const f = this.fields[col];
+    return !!f?.inputMask && f.type === 'text' && parseMask(f.inputMask)?.password === true;
+  }
+
+  /** Keys in a masked cell: characters fill the slots, Backspace and Delete clear them (nothing else changes the text). */
+  private maskKey(e: KeyboardEvent, m: InputMask): boolean {
+    if (this.editor.readOnly || e.ctrlKey || e.metaKey || e.altKey) return false;
+    const ed = this.editor;
+    const all = this.mode === 'select';
+    let display = ed.value || emptyDisplay(m);
+    let a = ed.selectionStart, b = ed.selectionEnd;
+    const apply = (d: string, caret: number) => {
+      e.preventDefault();
+      ed.value = d;
+      ed.setSelectionRange(caret, caret);
+      this.onInput();
+    };
+    if (all) { display = emptyDisplay(m); a = b = firstSlot(m); }
+    const clearRange = () => {
+      const cells = display.split('');
+      for (let i = a; i < b; i++) if (m.tokens[i]?.slot) cells[i] = m.placeholder;
+      return cells.join('');
+    };
+    if (e.key === 'Backspace' || e.key === 'Delete') {
+      if (all) { apply(display, a); this.mode = 'edit'; return true; }
+      if (a !== b) { apply(clearRange(), a); return true; }
+      const r = e.key === 'Backspace' ? deleteBack(m, display, a) : deleteForward(m, display, a);
+      apply(r.display, r.caret);
+      return true;
+    }
+    if (e.key.length !== 1) return false;
+    if (a !== b && !all) { display = clearRange(); b = a; }
+    const r = insertChar(m, display, a, e.key);
+    e.preventDefault();   // a character the mask does not take is ignored
+    if (r) apply(r.display, r.caret);
+    return true;
+  }
+
+  private onPaste(e: ClipboardEvent): void {
+    const m = this.maskOf(this.cur.col);
+    if (!m) return;
+    e.preventDefault();
+    if (this.editor.readOnly) return;
+    const d = fillFromText(m, e.clipboardData?.getData('text') ?? '');
+    if (d === null) return;
+    this.editor.value = d;
+    this.onInput();
   }
 
   /** Whether the current cell can be edited at all. */
