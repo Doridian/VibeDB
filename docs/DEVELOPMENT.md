@@ -50,7 +50,9 @@ src/
                      renderer; formRecords.ts: record source, Filter/OrderBy/link scope)
   demo/              the Vibe Traders sample database (vibeTraders.ts), built through the stores; Help > Sample Database
   shell/             main window, Database Window, icons
-  vba/               AccessSession (RunSession + CurrentDb + open forms), the module workspace (code windows, Run Sub, form modules, openForm)
+  vba/               AccessSession (RunSession + the global objects + open forms), CurrentDb with Jet SQL and TableDefs/QueryDefs
+                     (dao.ts), DoCmd/Forms/Screen/Application/CurrentProject (accessObjects.ts), constants and the hidden Nz/DLookup
+                     module (builtins.ts), the module workspace (code windows, Run Sub, the Immediate window, form modules, openForm)
   importExport/      File > Get External Data / Export: CSV parser and writer (csv.ts), the Text Import Wizard (textImport*.ts), Access import
                      through mdb-reader (mdbImport.ts), .vdb / SQLite import (vdbImport.ts), CSV and plain-SQLite export (exportData.ts)
   dev/               browser harness (sql.js); not part of the production build
@@ -78,10 +80,18 @@ vendor/vibebasic/    VibeBasic (our fork's `vibedb` branch: a release tag plus o
 - **Forms in Form view** (`src/forms/run/`): opening a form starts a program through VbaWorkspace's RunController (so the
   error dialog, break mode and breakpoints work) with every form's module compiled in as a form module `Form_<name>`
   (the code window's text when the workspace has it open, else FormDef.code), a companion `VdbCalc_<name>` module with
-  the calculated controls' functions (same `Me`), and a `Nz` helper module. The program keeps
+  the calculated controls' functions (same `Me`), and the hidden builtins module (`src/vba/builtins.ts`: Nz, DLookup and
+  the other domain aggregates, SysCmd). The program keeps
   running while a form is open; further forms open in the same session. Controls are VibeBasic's `renderControl` views in
   our own window; `FormRuntime` owns records, buffer and events, and `Me` / controls are our own VBObjects.
 - **Import and export** (`src/importExport/`): other databases are read through a second connection of the same `VdbApi`
   (no ATTACH, so it behaves the same on Rust SQLite and sql.js). `mdb-reader` needs a `Buffer`: `openMdb` imports the
   `buffer` package on demand and both load only when an Access file is imported (separate chunks in `vite build`). In the
   browser harness a text file for the Text Import Wizard is `localStorage['vibebasic.fs:<path>']`; the file prompt takes any typed name.
+- **The object model** (`src/vba/`): `AccessSession.resolveName` answers `Me` and the form's controls first, then the
+  global objects (`CurrentDb`, `DoCmd`, `Forms`, `Screen`, `Application`, `CurrentProject`, `VibeDBHost` behind the
+  builtins), then VibeBasic's. Programs' SQL is Jet SQL: `prepareJet` (dao.ts) translates it with the QueryStore (saved
+  queries inlined, parameters found) and the statement runs on the program's own connection. Host members that must
+  read the database (TableDefs, RecordCount, AllForms) return Promises from `getMember`/`callMethod`; the interpreter
+  awaits them. DoCmd verbs without a form name act on the form whose code runs (`currentForm`), else the active window's.
+  The Immediate window calls `VbaWorkspace.immediateTarget()`: the running program, or a program started for the line.
