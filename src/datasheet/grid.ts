@@ -695,6 +695,19 @@ export class DatasheetGrid {
     this.doc.addEventListener('mouseup', up, true);
   }
 
+  /**
+   * The partly selected text inside the cell editor, as Filter By Selection takes it: at the start of the value it is
+   * Like "sel*", at the end Like "*sel", in the middle Like "*sel*". Null when nothing or the whole value is selected.
+   */
+  partialSelection(): { text: string; like: 'start' | 'end' | 'any' } | null {
+    const f = this.fields[this.cur.col];
+    if (!f || !['text', 'memo', 'hyperlink'].includes(f.type) || this.data.lookup(this.cur.col)) return null;
+    const v = this.editor.value, a = this.editor.selectionStart, b = this.editor.selectionEnd;
+    if (a === b || (a === 0 && b === v.length)) return null;
+    const text = v.slice(a, b);
+    return { text, like: a === 0 ? 'start' : b === v.length ? 'end' : 'any' };
+  }
+
   /** Whether the current cell can be edited at all. */
   get cellEditable(): boolean { return !this.readOnlyCol(this.cur.col) && this.fields[this.cur.col]?.type !== 'yesno'; }
 

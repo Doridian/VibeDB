@@ -20,7 +20,14 @@ export interface DatasheetSource { title: string; sql: string; params: DbValue[]
 
 export interface SortOrder { field: string; descending?: boolean }
 /** Filter By Selection: the field equals `value`; `exclude`: Filter Excluding Selection. */
-export interface FilterTerm { field: string; value: DbValue; exclude?: boolean }
+export interface FilterTerm {
+  field: string; value: DbValue; exclude?: boolean;
+  /** A partial selection: the text begins with, ends with or contains `value` (Like "sel*", "*sel", "*sel*"). */
+  like?: 'start' | 'end' | 'any';
+}
+
+/** `s` for LIKE ... ESCAPE '\'. */
+const likeEscape = (s: string) => s.replace(/[\\%_]/g, c => '\\' + c);
 
 export type FindMatch = 'whole' | 'any' | 'start';
 export interface FindOptions {
@@ -174,7 +181,11 @@ export class DatasheetData {
     const params: DbValue[] = [];
     for (const t of this.filters) {
       const f = this.col(t.field), c = q(f.name);
-      if (t.value === null) parts.push(t.exclude ? `${c} IS NOT NULL` : `${c} IS NULL`);
+      if (t.like && typeof t.value === 'string') {
+        const pat = (t.like === 'start' ? '' : '%') + likeEscape(t.value) + (t.like === 'end' ? '' : '%');
+        parts.push(`${t.exclude ? 'NOT ' : ''}COALESCE(${c} LIKE ? ESCAPE '\\', 0)`);
+        params.push(pat);
+      } else if (t.value === null) parts.push(t.exclude ? `${c} IS NOT NULL` : `${c} IS NULL`);
       else if (f.type === 'yesno') parts.push((Number(t.value) !== 0) !== !!t.exclude ? `${c} <> 0` : `${c} = 0`);
       else {
         const coll = isText(f) ? ' COLLATE NOCASE' : '';

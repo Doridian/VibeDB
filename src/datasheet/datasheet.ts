@@ -57,8 +57,8 @@ export async function openDatasheet(o: DatasheetOptions): Promise<Datasheet> {
     save: () => void grid.run(async () => { await grid.leaveRecord(); grid.render(); }),
     sortAsc: () => requery(() => data.setSort({ field: field() })),
     sortDesc: () => requery(() => data.setSort({ field: field(), descending: true })),
-    filterSelection: () => { const v = grid.currentValue(); requery(() => data.addFilter({ field: field(), value: v })); },
-    filterExclude: () => { const v = grid.currentValue(); requery(() => data.addFilter({ field: field(), value: v, exclude: true })); },
+    filterSelection: () => selectionFilter(false),
+    filterExclude: () => selectionFilter(true),
     removeFilter: () => requery(() => data.removeFilterSort()),
     find: () => void grid.run(() => find()),
     hideColumns: () => grid.hideSelected(),
@@ -72,6 +72,13 @@ export async function openDatasheet(o: DatasheetOptions): Promise<Datasheet> {
     newRecord: () => void grid.run(() => grid.go(grid.newRow, 0)),
     deleteRecord: () => void grid.run(() => grid.deleteRecords()),
   };
+  /** Filter By Selection: a part of the text selected in the editor filters by Like, else the cell's value must be equal. */
+  function selectionFilter(exclude: boolean): void {
+    const part = grid.partialSelection(), f = field();
+    if (part) { requery(() => data.addFilter({ field: f, value: part.text, like: part.like, exclude })); return; }
+    const v = grid.currentValue();
+    requery(() => data.addFilter({ field: f, value: v, exclude }));
+  }
   const writable = () => !data.readOnly;
 
   const toolbarEl = h('div', { class: 'ds-toolbar' });

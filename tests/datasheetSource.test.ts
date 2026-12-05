@@ -38,6 +38,17 @@ describe('DatasheetData over a SELECT', () => {
     await vdb.execute("INSERT INTO T (Name, Age) VALUES ('e', 20)");
     await d.reload();
     expect(d.count).toBe(2);
+    await d.removeFilterSort();
+    await d.addFilter({ field: 'Name', value: 'A', like: 'start' });
+    expect(d.count).toBe(0);
+    await vdb.execute("INSERT INTO T (Name, Age) VALUES ('50%_off', 99), ('x50%_', 98)");
+    await d.reload();
+    await d.removeFilterSort();
+    await d.addFilter({ field: 'Name', value: '%_', like: 'end' });
+    expect(d.count).toBe(1);
+    await d.removeFilterSort();
+    await d.addFilter({ field: 'Name', value: '0%', like: 'any', exclude: true });
+    expect(d.count).toBe(2);
     await expect(d.insert({ Name: 'x' })).rejects.toThrow(/not updateable/);
   });
 });
