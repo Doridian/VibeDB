@@ -1,0 +1,55 @@
+/* VibeDB's main window on top of VibeBasic's IDE layout (ide.css) and the Win98 theme. */
+
+/* no Project Explorer / Properties column until a designer needs it */
+.vdb-shell .ide98-right:has(> .ide98-pane.hidden + .ide98-split + .ide98-pane.hidden) { display: none; }
+
+/* -- Database Window -------------------------------------------------------------------------------------------- */
+.dbw { display: flex; flex-direction: column; padding: 2px; box-sizing: border-box; gap: 2px; }
+.dbw-toolbar { flex: none; display: flex; align-items: center; gap: 1px; padding: 1px 2px; }
+.dbw-tool {
+  min-width: 0; min-height: 0; height: 22px; padding: 1px 5px; display: inline-flex; align-items: center; gap: 3px;
+  box-shadow: none; background: transparent;
+}
+.dbw-tool:not(:disabled):hover { box-shadow: inset -1px -1px #808080, inset 1px 1px #fff; }
+.dbw-tool:not(:disabled):active { box-shadow: inset -1px -1px #fff, inset 1px 1px #808080; }
+.dbw-tool:disabled svg { opacity: 0.4; filter: grayscale(1); }
+.dbw-tool svg { flex: none; }
+.dbw-sep { width: 2px; height: 18px; margin: 0 3px; box-shadow: inset 1px 0 #808080, inset -1px 0 #fff; }
+
+.dbw-main { flex: 1; min-height: 0; display: flex; gap: 2px; }
+.dbw-objects {
+  flex: none; width: 82px; display: flex; flex-direction: column; background: #808080; box-shadow: var(--w98-sunken);
+  padding: 2px; box-sizing: border-box; overflow: hidden;
+}
+.dbw-objects-title { color: #000; background: var(--w98-face); box-shadow: var(--w98-raised); padding: 2px 4px; margin-bottom: 4px; }
+.dbw-cat {
+  min-width: 0; min-height: 0; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 4px 2px;
+  background: transparent; box-shadow: none; color: #fff;
+}
+.dbw-cat:focus { outline: none; }
+.dbw-cat.active { background: var(--w98-face); color: #000; box-shadow: var(--w98-pressed); }
+
+.dbw-list {
+  flex: 1; min-width: 0; overflow: auto; background: #fff; box-shadow: var(--w98-sunken); padding: 3px;
+  box-sizing: border-box; outline: none; align-content: flex-start;
+}
+.dbw-row { display: flex; align-items: center; gap: 4px; padding: 1px 2px; white-space: nowrap; cursor: default; }
+.dbw-icon { flex: none; width: 16px; height: 16px; display: inline-flex; }
+.dbw-label { padding: 0 2px; }
+.dbw-item.selected .dbw-label { background: #000080; color: #fff; }
+.dbw-list:not(:focus) .dbw-item.selected .dbw-label { background: #c0c0c0; color: #000; }
+.dbw-rename { height: 16px; padding: 0 2px; font: inherit; }
+
+/* -- read-only table view ---------------------------------------------------------------------------------------- */
+.ds { display: flex; flex-direction: column; padding: 0; }
+.ds-scroll { flex: 1; min-height: 0; overflow: auto; background: #fff; box-shadow: var(--w98-sunken); }
+.ds-table { border-collapse: collapse; white-space: nowrap; }
+.ds-table th { position: sticky; top: 0; background: var(--w98-face); box-shadow: var(--w98-raised); padding: 2px 6px; font-weight: normal; text-align: left; }
+.ds-table td { border: 1px solid #c0c0c0; padding: 1px 4px; max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
+.ds-table .ds-sel { width: 12px; min-width: 12px; padding: 0; background: var(--w98-face); box-shadow: var(--w98-raised); border: none; }
+.ds-table .ds-num { text-align: right; }
+.ds-nav { flex: none; padding: 2px 4px; }
+
+/* -- About ------------------------------------------------------------------------------------------------------- */
+.vdb-about { display: flex; flex-direction: column; gap: 4px; padding: 4px 8px; min-width: 260px; }
+.vdb-about-title { font-weight: bold; font-size: 14px; }

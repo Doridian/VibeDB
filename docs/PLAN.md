@@ -30,6 +30,12 @@
 | Rust | One crate (`app_lib`) whose modules are private; `db.rs` depends only on external crates plus `tauri::State` | Include `db.rs`, `files.rs` etc. with `#[path = "../vendor/..."]` in our own crate, or upstream `pub mod`. rusqlite's `functions` feature gives us IIf/Nz/DateAdd in SQL |
 | `.mdb` import | `mdb-reader` (npm, MIT, v3.2.2, maintained Nov 2026) reads Jet 3/4 and ACE tables | Import is cheap. Saved queries can be rebuilt from `MSysQueries`; forms cannot be imported |
 
+## Status
+
+| Phase | State | Notes |
+|---|---|---|
+| 0 Integration skeleton | **Done** (2026-12-05) | Tauri crate reusing VibeBasic's Rust modules; MDI shell and Database Window; `.vdb` container; modules in VibeBasic code windows; Run Sub with `CurrentDb`; Immediate window; read-only table view; browser harness (sql.js) and headless screenshots. Took about 35 min wall clock with 3 sub-agents. See [DEVELOPMENT.md](DEVELOPMENT.md) and [UPSTREAM.md](UPSTREAM.md). |
+
 ## Phases (agent hours)
 
 The **Before** column is the first estimate; **Now** is after the research.

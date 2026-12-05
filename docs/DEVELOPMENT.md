@@ -1,0 +1,53 @@
+# Developing VibeDB
+
+## Setup
+
+```bash
+git clone --recurse-submodules git@github.com:Doridian/VibeDB.git
+cd VibeDB
+nix develop            # or `direnv allow` (.envrc uses the flake): node 24, Rust, WebKitGTK 4.1 ...
+npm install
+```
+
+Outside Nix you need Node 24+, Rust 1.94+ and the [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/).
+
+## Running
+
+| Command | What |
+|---|---|
+| `npm run tauri dev` | The desktop app with hot reload (Vite on port 1430). |
+| `npx tauri build --debug --no-bundle` | A debug binary at `src-tauri/target/debug/vibedb`. `vibedb path/to/db.vdb` opens that database. |
+| `npm run dev`, then open `http://localhost:1430/dev.html?sample` | **Browser harness**: the real UI on an in-browser SQLite (sql.js, `src/dev/`), so Playwright can drive it. `?sample` (re)creates `/dev/sample.vdb`; `dev.html#/dev/x.vdb` opens a file. Files persist in IndexedDB. |
+| `scripts/xshot.sh out.png db.vdb ["xdotool cmd" ...]` | **Headless screenshots of the desktop app** in a virtual X server (it never opens on your own display). Needs the debug build. Under Xvfb, WebKitGTK reports Alt on function keys, so use the toolbar or menus instead of F5. |
+
+## Tests
+
+| Command | What |
+|---|---|
+| `npm run typecheck` | `tsc` over `src/`, `tests/` and the VibeBasic files they import. |
+| `npm test` | vitest (jsdom). `tests/support/nodeSqliteDb.ts` mirrors VibeBasic's Rust `db.rs` on `node:sqlite`, so programs run headless against real SQLite files. |
+| `npm run test:rust` | The Tauri crate, including the VibeBasic modules it compiles in. |
+
+## Layout
+
+```
+src/
+  main.ts            desktop entry: Shell + TauriVdbApi
+  backend/vdbApi.ts  the designer's database connections (vdb_* commands)
+  db/vdbFile.ts      the .vdb container: system tables, object store
+  shell/             main window, Database Window, icons, read-only table view
+  vba/               AccessSession (RunSession + CurrentDb), the module workspace (code windows, Run Sub)
+  dev/               browser harness (sql.js); not part of the production build
+src-tauri/           the Tauri crate; compiles VibeBasic's Rust modules in by #[path] and adds src/vdb.rs
+vendor/vibebasic/    VibeBasic, pinned to a release tag; imported as `@vb/...`
+```
+
+## Working with VibeBasic
+
+- Import its sources as `@vb/<path>` (alias in `vite.config.ts` and `tsconfig.json`). Never edit `vendor/`; changes go
+  upstream (see [UPSTREAM.md](UPSTREAM.md)).
+- Bumping it: `git -C vendor/vibebasic fetch --tags && git -C vendor/vibebasic checkout vX.Y.Z`, then run all three test
+  commands and compare `vendor/vibebasic/src-tauri/src/lib.rs` with ours: new commands must be registered in
+  `src-tauri/src/lib.rs` and `src-tauri/src/app_commands.rs`.
+- The program's database connections (VibeBasic's `db_*`) are closed at the end of every run; the designer's own
+  connection (`vdb_*`) is separate for that reason. Both use WAL on the same file.

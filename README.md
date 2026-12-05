@@ -12,7 +12,8 @@ git clone --recurse-submodules git@github.com:Doridian/VibeDB.git
 git submodule update --init
 ```
 
-Status: planning. See [docs/PLAN.md](docs/PLAN.md).
+Status: early. Phase 0 (the skeleton) is done; see [docs/PLAN.md](docs/PLAN.md). To build and run it, see
+[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 ## License
 

@@ -1,0 +1,317 @@
+// The main window: menu bar, toolbar, the MDI area with the Database Window, the Immediate window and the status bar.
+// The layout is VibeBasic's IDE layout with its Toolbox, Project Explorer and Properties panes hidden (the form and report
+// designers bring them back later).
+
+import type { Backend } from '@vb/backend/backend';
+import { buildLayout, type IdeLayout } from '@vb/ide/layout';
+import { createImmediateWindow } from '@vb/ide/immediate';
+import { bindShortcuts, createMenubar, type MenuDef, type MenuItem } from '@vb/ui98/menubar';
+import { createToolbar } from '@vb/ui98/toolbar';
+import { messageBox98, showDialog98 } from '@vb/ui98/dialogs';
+import { h } from '@vb/ui98/dom';
+import type { MdiWindow } from '@vb/ui98/mdiWindow';
+import { parseDbError, type VdbApi } from '../backend/vdbApi';
+import { VdbFile } from '../db/vdbFile';
+import { VbaWorkspace, type Immediate } from '../vba/vbaWorkspace';
+import { DatabaseWindow, type Category, type CreateHow } from './databaseWindow';
+import { ICONS } from './icons';
+import { openTableView } from './tableView';
+import { RecentFiles } from './recentFiles';
+import './shell.css';
+
+const VDB_FILTER = [{ name: 'VibeDB Database', extensions: ['vdb'] }];
+const APP = 'VibeDB';
+
+/** The phase each object designer arrives in (docs/PLAN.md), for the "not yet" message. */
+const COMING: Record<Exclude<Category, 'module'>, string> = {
+  table: 'Table Design view (phase 2)',
+  query: 'Query Design view (phase 4)',
+  form: 'Form Design view (phase 5)',
+  report: 'Report Design view (phase 8)',
+};
+
+export class Shell {
+  readonly layout: IdeLayout;
+  readonly workspace: VbaWorkspace;
+  private vdb: VdbFile | null = null;
+  private dbWindow: DatabaseWindow | null = null;
+  private tableWindows = new Map<string, MdiWindow>();
+  private immediate: Immediate;
+  private menus: MenuDef[];
+  private menubar: { refresh(): void };
+  private toolbar: { refresh(): void };
+  private status: HTMLElement;
+  private recent = new RecentFiles();
+  private readonly doc: Document;
+
+  constructor(root: HTMLElement, private readonly backend: Backend, private readonly vdbApi: VdbApi) {
+    this.doc = root.ownerDocument;
+    this.layout = buildLayout(root);
+    root.classList.add('vdb-shell');
+    for (const p of ['toolbox', 'project', 'properties'] as const) this.layout.setPaneVisible(p, false);
+
+    this.workspace = new VbaWorkspace({
+      mdiHost: this.layout.mdiHost, backend,
+      immediate: () => this.immediate,
+      onChange: () => this.refreshUi(),
+      onError: e => void this.showError(e),
+    });
+    this.immediate = createImmediateWindow(this.layout.immediateHost, () => this.workspace.currentSession, () => this.workspace.ide.project);
+    const showImmediate = this.immediate.show.bind(this.immediate);
+    this.immediate.show = () => { this.layout.setPaneVisible('immediate', true); showImmediate(); };
+
+    this.menus = this.buildMenus();
+    this.menubar = createMenubar(this.layout.menubarHost, this.menus);
+    const win = this.doc.defaultView ?? window;
+    bindShortcuts(this.menus, win);
+    // Ctrl+G is the Immediate window everywhere, also in a code window, whose editor would take it as Find Next
+    win.addEventListener('keydown', e => {
+      if (e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && e.key.toLowerCase() === 'g') {
+        e.preventDefault();
+        e.stopPropagation();
+        this.immediate.show();
+        this.immediate.focus();
+      }
+    }, true);
+    this.toolbar = createToolbar(this.layout.toolbarHost, [
+      { icon: ICONS.newItem, title: 'New Database (Ctrl+N)', action: () => void this.newDatabase() },
+      { icon: ICONS.open, title: 'Open Database (Ctrl+O)', action: () => void this.openDatabase() },
+      { separator: true },
+      { icon: ICONS.database, title: 'Database Window (F11)', action: () => this.showDatabaseWindow(), enabled: () => !!this.vdb },
+      { icon: ICONS.module, title: 'New Module', action: () => void this.create('module', 'design'), enabled: () => !!this.vdb },
+      { separator: true },
+      { icon: ICONS.run, title: 'Run Sub (F5)', action: () => void this.workspace.run(), enabled: () => !!this.vdb && !this.workspace.running },
+      { icon: ICONS.stop, title: 'Reset', action: () => this.workspace.stop(), enabled: () => this.workspace.running },
+      { icon: ICONS.immediate, title: 'Immediate Window (Ctrl+G)', action: () => { this.immediate.show(); this.immediate.focus(); } },
+    ]);
+    this.status = h('span', {}, 'Ready');
+    this.layout.statusHost.append(this.status);
+    this.refreshUi();
+  }
+
+  private buildMenus(): MenuDef[] {
+    const hasDb = () => !!this.vdb;
+    const recentItems = (): MenuItem[] => this.recent.list().map((p, i) => ({
+      label: `&${i + 1} ${p.split(/[\\/]/).pop()}`, action: () => void this.openPath(p),
+    }));
+    const file: MenuDef = {
+      label: '&File',
+      items: [
+        { label: '&New Database...', shortcut: 'Ctrl+N', action: () => void this.newDatabase() },
+        { label: '&Open Database...', shortcut: 'Ctrl+O', action: () => void this.openDatabase() },
+        { label: '&Close', action: () => void this.closeDatabase(), enabled: hasDb },
+        { separator: true, label: '' },
+        { label: '&Save', shortcut: 'Ctrl+S', action: () => void this.workspace.flush().catch(e => this.showError(e)), enabled: hasDb },
+        { separator: true, label: '' },
+        { label: 'Recent &Files', submenu: [], enabled: () => this.recent.list().length > 0 },
+        { separator: true, label: '' },
+        { label: 'E&xit', action: () => void this.exit() },
+      ],
+    };
+    // the submenu is rebuilt from the list each time the menu opens
+    Object.defineProperty(file.items[6], 'submenu', { get: recentItems });
+    return [
+      file,
+      {
+        label: '&View',
+        items: [
+          { label: '&Database Objects', submenu: (['table', 'query', 'form', 'report', 'module'] as Category[]).map(c => ({
+            label: `&${c === 'query' ? 'Queries' : `${c[0].toUpperCase()}${c.slice(1)}s`}`,
+            action: () => { this.showDatabaseWindow(); void this.dbWindow?.show(c); }, enabled: hasDb,
+          })) },
+          { label: '&Immediate Window', shortcut: 'Ctrl+G', action: () => { this.immediate.show(); this.immediate.focus(); } },
+        ],
+      },
+      {
+        label: '&Insert',
+        items: [
+          { label: '&Table', action: () => void this.create('table', 'design'), enabled: hasDb },
+          { label: '&Query', action: () => void this.create('query', 'design'), enabled: hasDb },
+          { label: '&Form', action: () => void this.create('form', 'design'), enabled: hasDb },
+          { label: '&Report', action: () => void this.create('report', 'design'), enabled: hasDb },
+          { label: '&Module', action: () => void this.create('module', 'design'), enabled: hasDb },
+        ],
+      },
+      {
+        label: '&Run',
+        items: [
+          { label: '&Run Sub', shortcut: 'F5', action: () => void this.workspace.run(), enabled: () => hasDb() && !this.workspace.running },
+          { label: 'R&eset', action: () => this.workspace.stop(), enabled: () => this.workspace.running },
+        ],
+      },
+      {
+        label: '&Window',
+        items: [
+          { label: '&Database Window', shortcut: 'F11', action: () => this.showDatabaseWindow(), enabled: hasDb },
+        ],
+      },
+      {
+        label: '&Help',
+        items: [{ label: '&About VibeDB...', action: () => void this.about() }],
+      },
+    ];
+  }
+
+  private refreshUi(): void {
+    this.menubar?.refresh();
+    this.toolbar?.refresh();
+    const title = this.vdb ? `${APP} - ${this.vdb.name}` : APP;
+    this.doc.title = title;
+    if (this.status) this.status.textContent = this.workspace.running ? 'Running...' : 'Ready';
+  }
+
+  async showError(e: unknown): Promise<void> {
+    const { number, message } = parseDbError(e);
+    await messageBox98(this.doc, { prompt: number ? `${message}\n\n(Error ${number})` : message, title: APP, buttons: 16 });
+  }
+
+  // -- databases --------------------------------------------------------------------------------------------------
+
+  async newDatabase(): Promise<void> {
+    const path = await this.backend.showSaveDialog(VDB_FILTER, 'File New Database', '', 'db1.vdb');
+    if (!path) return;
+    await this.openPath(/\.vdb$/i.test(path) ? path : `${path}.vdb`);
+  }
+
+  async openDatabase(): Promise<void> {
+    const path = await this.backend.showOpenDialog(VDB_FILTER, 'Open', '');
+    if (path) await this.openPath(path);
+  }
+
+  async openPath(path: string): Promise<void> {
+    await this.closeDatabase();
+    let vdb: VdbFile;
+    try {
+      vdb = await VdbFile.open(this.vdbApi, path);
+    } catch (e) {
+      this.recent.remove(path);
+      await this.showError(e);
+      return;
+    }
+    this.vdb = vdb;
+    this.recent.add(path);
+    await this.workspace.load(vdb);
+    this.dbWindow = new DatabaseWindow(this.layout.mdiHost, vdb.name, {
+      list: cat => this.list(cat),
+      open: (cat, name) => void this.open(cat, name),
+      design: (cat, name) => void this.design(cat, name),
+      create: (cat, how) => void this.create(cat, how),
+      remove: (cat, name) => this.remove(cat, name),
+      rename: (cat, from, to) => this.rename(cat, from, to),
+      close: () => void this.closeDatabase(),
+      error: e => void this.showError(e),
+    });
+    this.refreshUi();
+  }
+
+  async closeDatabase(): Promise<void> {
+    if (!this.vdb) return;
+    const vdb = this.vdb;
+    await this.workspace.unload();
+    for (const w of this.tableWindows.values()) w.close();
+    this.tableWindows.clear();
+    this.dbWindow?.dispose();
+    this.dbWindow = null;
+    this.vdb = null;
+    await vdb.close().catch(() => {});
+    this.refreshUi();
+  }
+
+  private showDatabaseWindow(): void {
+    this.dbWindow?.win.activate();
+  }
+
+  private async exit(): Promise<void> {
+    await this.closeDatabase();
+    await this.backend.quitApp();
+  }
+
+  // -- Database Window actions ------------------------------------------------------------------------------------
+
+  private async list(cat: Category): Promise<string[]> {
+    if (!this.vdb) return [];
+    if (cat === 'table') return this.vdb.tables();
+    if (cat === 'module') return this.workspace.modules.filter(m => m.kind !== 'class').map(m => m.name);
+    return (await this.vdb.objects(cat)).map(o => o.name);
+  }
+
+  private async open(cat: Category, name: string): Promise<void> {
+    if (!this.vdb) return;
+    if (cat === 'module') { this.workspace.openModule(name); return; }
+    if (cat === 'table') {
+      const key = name.toLowerCase();
+      const existing = this.tableWindows.get(key);
+      if (existing) { existing.activate(); return; }
+      try {
+        const w = await openTableView(this.layout.mdiHost, this.vdb, name, this.tableWindows.size);
+        this.tableWindows.set(key, w);
+        const prev = w.onClose;
+        w.onClose = () => { this.tableWindows.delete(key); return prev ? prev() : true; };
+      } catch (e) {
+        await this.showError(e);
+      }
+      return;
+    }
+    await this.notYet(COMING[cat]);
+  }
+
+  private async design(cat: Category, name: string): Promise<void> {
+    if (cat === 'module') { this.workspace.openModule(name); return; }
+    await this.notYet(COMING[cat]);
+  }
+
+  private async create(cat: Category, how: CreateHow): Promise<void> {
+    if (!this.vdb) return;
+    if (cat === 'module') {
+      try {
+        await this.workspace.newModule();
+      } catch (e) {
+        await this.showError(e);
+      }
+      this.showDatabaseWindowCategory('module');
+      return;
+    }
+    await this.notYet(how === 'wizard' ? `The ${cat} wizard` : COMING[cat]);
+  }
+
+  private showDatabaseWindowCategory(cat: Category): void {
+    if (this.dbWindow?.currentCategory === cat) void this.dbWindow.refresh();
+  }
+
+  private async remove(cat: Category, name: string): Promise<void> {
+    if (!this.vdb) return;
+    if (cat === 'module') return this.workspace.deleteModule(name);
+    if (cat === 'table') {
+      this.tableWindows.get(name.toLowerCase())?.close();
+      await this.vdb.execute(`DROP TABLE "${name.replace(/"/g, '""')}"`);
+      return;
+    }
+    await this.vdb.deleteObject(cat, name);
+  }
+
+  private async rename(cat: Category, from: string, to: string): Promise<void> {
+    if (!this.vdb) return;
+    if (cat === 'module') return this.workspace.renameModule(from, to);
+    if (cat === 'table') {
+      await this.vdb.execute(`ALTER TABLE "${from.replace(/"/g, '""')}" RENAME TO "${to.replace(/"/g, '""')}"`);
+      return;
+    }
+    await this.vdb.renameObject(cat, from, to);
+  }
+
+  private async notYet(what: string): Promise<void> {
+    await messageBox98(this.doc, { prompt: `${what} is not built yet.`, title: APP, buttons: 64 });
+  }
+
+  private async about(): Promise<void> {
+    await showDialog98(this.doc, {
+      title: 'About VibeDB',
+      content: h('div', { class: 'vdb-about' },
+        h('div', { class: 'vdb-about-title' }, 'VibeDB'),
+        h('div', {}, `Version ${__VIBEDB_VERSION__}`),
+        h('div', {}, `Language engine: VibeBasic ${__APP_VERSION__} (MIT)`),
+        h('div', {}, 'Released under the MIT License.')),
+      buttons: [{ label: 'OK', value: 'ok', default: true, cancel: true }],
+    });
+  }
+}
