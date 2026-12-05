@@ -8,9 +8,10 @@ import { popupMenu, type PopupItem } from '@vb/ui98/popup';
 import type { VdbFile } from '../db/vdbFile';
 import type { SchemaStore } from '../schema/schemaStore';
 import { ICONS, iconUrl } from '../shell/icons';
-import { DatasheetData, type DatasheetSource } from './datasheetData';
+import type { DbValue } from '../backend/vdbApi';
+import { DatasheetData, replaceText, type DatasheetSource } from './datasheetData';
 import { DatasheetGrid } from './grid';
-import { showFindDialog } from './findDialog';
+import { openFindWindow, type FindRequest, type FindWindow } from './findDialog';
 import { showColumnsDialog } from './columnsDialog';
 import './datasheet.css';
 
@@ -113,16 +114,55 @@ export async function openDatasheet(o: DatasheetOptions): Promise<Datasheet> {
     popupMenu(doc, e.clientX, e.clientY, items);
   }
 
-  async function find(): Promise<void> {
+  let findWin: FindWindow | null = null;
+  async function find(tab: 'find' | 'replace' = 'find'): Promise<void> {
     if (!await grid.commitField()) return;
-    const f = grid.fields[grid.cur.col];
-    const initial = onRecord() ? data.cellText(grid.cur.col, grid.currentValue()) : '';
-    await showFindDialog(doc, f.caption || f.name, initial, async opt => {
-      const start = { row: Math.min(grid.cur.row, data.count - 1), col: grid.cur.col };
-      const hit = await data.find({ ...opt, field: opt.wholeTable ? null : grid.cur.col }, start);
-      return hit !== null && await grid.go(hit.row, hit.col);
+    if (findWin) { findWin.show(tab); return; }
+    const where = (opt: FindRequest) => ({ ...opt, field: opt.wholeTable ? null : grid.cur.col });
+    const cellMatches = (opt: FindRequest, col: number, v: DbValue) => replaceText(data.cellText(col, v), opt, '') !== null;
+    findWin = openFindWindow(doc, {
+      fieldLabel: () => grid.fields[grid.cur.col].caption || grid.fields[grid.cur.col].name,
+      initialText: () => (onRecord() ? data.cellText(grid.cur.col, grid.currentValue()) : ''),
+      canReplace: () => writable(),
+      findNext: opt => grid.run(async () => {
+        if (!await grid.commitField()) return false;
+        const start = { row: Math.min(grid.cur.row, data.count - 1), col: grid.cur.col };
+        const hit = await data.find(where(opt), start);
+        return hit !== null && await grid.go(hit.row, hit.col);
+      }).then(r => r === true),
+      replace: (opt, repl) => grid.run(async () => {
+        // replaces in the current cell when it is a match, then goes on to the next one
+        if (onRecord()) {
+          const text = data.cellText(grid.cur.col, grid.currentValue());
+          const next = cellMatches(opt, grid.cur.col, grid.currentValue()) ? replaceText(text, opt, repl) : null;
+          if (next !== null && !await grid.replaceCurrent(next)) return false;
+        }
+        const start = { row: Math.min(grid.cur.row, data.count - 1), col: grid.cur.col };
+        const hit = await data.find(where(opt), start);
+        return hit !== null && await grid.go(hit.row, hit.col);
+      }).then(r => r === true),
+      replaceAll: (opt, repl) => grid.run(async () => {
+        if (!await grid.leaveRecord()) return 0;
+        let n = 0, from = { row: 0, col: -1 };
+        for (;;) {
+          const hit = await data.find(where(opt), from);
+          // the search wraps around: a hit before the previous one means the end was reached
+          if (!hit || hit.row < from.row || (hit.row === from.row && hit.col <= from.col)) break;
+          if (!await grid.go(hit.row, hit.col)) break;
+          const v = grid.currentValue();
+          const next = replaceText(data.cellText(hit.col, v), opt, repl);
+          if (next !== null && grid.cellEditable) {
+            if (!await grid.replaceCurrent(next)) break;
+            n++;
+          }
+          from = hit;
+        }
+        return n;
+      }).then(r => r ?? 0),
+      focusGrid: () => grid.focus(),
+      onClose: () => { findWin = null; },
     });
-    grid.focus();
+    findWin.show(tab);
   }
 
   function createNavBar() {
@@ -165,6 +205,7 @@ export async function openDatasheet(o: DatasheetOptions): Promise<Datasheet> {
   win.body.append(toolbarEl, grid.el, nav.el);
   win.body.addEventListener('keydown', e => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); cmd.find(); }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'h') { e.preventDefault(); void grid.run(() => find('replace')); }
   });
   win.el.addEventListener('mdiactivate', () => grid.focus());
   win.el.addEventListener('mdiresize', () => grid.render());
@@ -172,6 +213,7 @@ export async function openDatasheet(o: DatasheetOptions): Promise<Datasheet> {
   // closing saves the record being edited first, as leaving it would; a record that cannot be saved keeps the window open
   let closing = false;
   win.onClose = () => {
+    findWin?.close();
     if (closing || !grid.dirty) return true;
     void grid.run(async () => {
       if (!await grid.leaveRecord()) return;

@@ -41,3 +41,15 @@ describe('DatasheetData over a SELECT', () => {
     await expect(d.insert({ Name: 'x' })).rejects.toThrow(/not updateable/);
   });
 });
+
+import { replaceText } from '../src/datasheet/datasheetData';
+describe('replaceText', () => {
+  it('replaces by Match mode', () => {
+    expect(replaceText('Ada Lovelace', { what: 'ada lovelace', match: 'whole', matchCase: false }, 'X')).toBe('X');
+    expect(replaceText('Ada Lovelace', { what: 'ada', match: 'whole', matchCase: false }, 'X')).toBeNull();
+    expect(replaceText('banana', { what: 'AN', match: 'any', matchCase: false }, '_')).toBe('b__a');
+    expect(replaceText('banana', { what: 'AN', match: 'any', matchCase: true }, '_')).toBeNull();
+    expect(replaceText('banana', { what: 'ba', match: 'start', matchCase: false }, 'x')).toBe('xnana');
+    expect(replaceText('abc', { what: '', match: 'any', matchCase: false }, 'x')).toBeNull();
+  });
+});

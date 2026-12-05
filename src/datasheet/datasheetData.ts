@@ -30,6 +30,22 @@ export interface FindOptions {
   match: FindMatch;
   matchCase: boolean;
 }
+/** `text` with Find What replaced by `repl` the way Replace does: the whole field, every occurrence, or the start. Null when it does not match. */
+export function replaceText(text: string, o: Pick<FindOptions, 'what' | 'match' | 'matchCase'>, repl: string): string | null {
+  if (!o.what) return null;
+  const hay = o.matchCase ? text : lc(text), want = o.matchCase ? o.what : lc(o.what);
+  if (o.match === 'whole') return hay === want ? repl : null;
+  if (o.match === 'start') return hay.startsWith(want) ? repl + text.slice(o.what.length) : null;
+  if (!hay.includes(want)) return null;
+  let out = '', i = 0;
+  for (;;) {
+    const j = hay.indexOf(want, i);
+    if (j < 0) return out + text.slice(i);
+    out += text.slice(i, j) + repl;
+    i = j + want.length;
+  }
+}
+
 export interface CellPos { row: number; col: number }
 
 /** Rows kept in memory at most; beyond that the cache starts over with the window being read. */

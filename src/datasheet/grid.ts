@@ -695,6 +695,22 @@ export class DatasheetGrid {
     this.doc.addEventListener('mouseup', up, true);
   }
 
+  /** Whether the current cell can be edited at all. */
+  get cellEditable(): boolean { return !this.readOnlyCol(this.cur.col) && this.fields[this.cur.col]?.type !== 'yesno'; }
+
+  /** Puts `text` into the current cell as typed and saves the record (Replace). False (after saying why) when it was refused. */
+  async replaceCurrent(text: string): Promise<boolean> {
+    if (!this.cellEditable) return false;
+    this.editor.value = text;
+    this.onInput();
+    if (!await this.commitField()) return false;
+    const ok = await this.saveRecord();
+    this.loadEditor();
+    this.render();
+    this.host.changed();
+    return ok;
+  }
+
   /** The value of the current cell (saved value with the buffer on top). */
   currentValue(): DbValue {
     return this.values(this.cur.row)?.[this.cur.col] ?? null;
