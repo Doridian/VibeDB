@@ -15,6 +15,9 @@ import { loadLookup, lookupRow, lookupText, type LookupList } from './lookup';
 
 export type RecordKey = DbValue[];
 
+/** A read-only datasheet over the result of a SELECT (already SQLite SQL, positional ?N parameters). */
+export interface DatasheetSource { title: string; sql: string; params: DbValue[] }
+
 export interface SortOrder { field: string; descending?: boolean }
 /** Filter By Selection: the field equals `value`; `exclude`: Filter Excluding Selection. */
 export interface FilterTerm { field: string; value: DbValue; exclude?: boolean }
@@ -53,10 +56,10 @@ export class DatasheetData {
   private total = 0;
   private cache = new Map<string, DbValue[]>();
 
-  private constructor(private readonly vdb: VdbFile, private readonly schema: SchemaStore, readonly table: string) {}
+  private constructor(private readonly vdb: VdbFile, private readonly schema: SchemaStore, readonly table: string, readonly source?: DatasheetSource) {}
 
-  static async open(vdb: VdbFile, schema: SchemaStore, table: string): Promise<DatasheetData> {
-    const d = new DatasheetData(vdb, schema, table);
+  static async open(vdb: VdbFile, schema: SchemaStore, table: string, source?: DatasheetSource): Promise<DatasheetData> {
+    const d = new DatasheetData(vdb, schema, table, source);
     await d.reload();
     return d;
   }
@@ -69,6 +72,7 @@ export class DatasheetData {
 
   /** Reads the design, the lookup lists and the records again (the table changed elsewhere). */
   async reload(): Promise<void> {
+    if (this.source) return this.reloadSource();
     const def = await this.schema.get(this.table) ?? await this.viewDef();
     if (!def) throw new Error(`3078|The table '${this.table}' does not exist.`);
     this.def = def;
@@ -83,6 +87,31 @@ export class DatasheetData {
       const l = await loadLookup(this.vdb, f);
       if (l) this.lookups.set(i, l);
     }
+    await this.requery();
+  }
+
+  /** FROM clause and its parameters: the table, or the source query as a subquery. */
+  private from(): { sql: string; params: DbValue[] } {
+    return this.source ? { sql: `(${this.source.sql})`, params: this.source.params } : { sql: q(this.def.name), params: [] };
+  }
+
+  private async reloadSource(): Promise<void> {
+    const src = this.source!;
+    const r = await this.vdb.query(`SELECT * FROM (${src.sql}) LIMIT 200`, src.params);
+    const fields = r.columns.map((name, i) => {
+      if (r.types[i]) return inferField(name, r.types[i]);
+      const v = r.rows.map(row => row[i]).find(x => x !== null);
+      if (typeof v === 'number') return inferField(name, Number.isInteger(v) && r.rows.every(row => row[i] === null || Number.isInteger(row[i])) ? 'INTEGER' : 'DOUBLE');
+      if (v !== undefined && typeof v === 'object') return inferField(name, 'BLOB');
+      return inferField(name, '');
+    });
+    this.def = { name: src.title, fields, indexes: [] };
+    this.identity = { cols: [], rowid: false };
+    this.readOnlyReason = 'This Recordset is not updateable.';
+    const names = new Set(fields.map(f => lc(f.name)));
+    if (this.sort && !names.has(lc(this.sort.field))) this.sort = null;
+    this.filters = this.filters.filter(t => names.has(lc(t.field)));
+    this.lookups.clear();
     await this.requery();
   }
 
@@ -166,7 +195,8 @@ export class DatasheetData {
       this.keys = r.rows;
       this.total = r.rows.length;
     } else {
-      const r = await this.vdb.query(`SELECT count(*) FROM ${q(this.def.name)}${w.sql}`, w.params);
+      const f = this.from();
+      const r = await this.vdb.query(`SELECT count(*) FROM ${f.sql}${w.sql}`, [...f.params, ...w.params]);
       this.keys = [];
       this.total = Number(r.rows[0][0]);
     }
@@ -212,7 +242,8 @@ export class DatasheetData {
 
   private async loadByOffset(start: number, end: number): Promise<void> {
     const w = this.whereSql();
-    const r = await this.vdb.query(`SELECT ${this.selectList()} FROM ${q(this.def.name)}${w.sql}${this.orderSql()} LIMIT ? OFFSET ?`, [...w.params, end - start, start]);
+    const f = this.from();
+    const r = await this.vdb.query(`SELECT ${this.selectList()} FROM ${f.sql}${w.sql}${this.orderSql()} LIMIT ? OFFSET ?`, [...f.params, ...w.params, end - start, start]);
     r.rows.forEach((row, i) => this.cache.set(`#${start + i}`, this.fromRow(row)));
   }
 

@@ -8,12 +8,12 @@ import { popupMenu, type PopupItem } from '@vb/ui98/popup';
 import type { VdbFile } from '../db/vdbFile';
 import type { SchemaStore } from '../schema/schemaStore';
 import { ICONS, iconUrl } from '../shell/icons';
-import { DatasheetData } from './datasheetData';
+import { DatasheetData, type DatasheetSource } from './datasheetData';
 import { DatasheetGrid } from './grid';
 import { showFindDialog } from './findDialog';
 import './datasheet.css';
 
-export interface DatasheetOptions { mdiHost: HTMLElement; vdb: VdbFile; schema: SchemaStore; table: string; offset: number; onError(e: unknown): void }
+export interface DatasheetOptions { mdiHost: HTMLElement; vdb: VdbFile; schema: SchemaStore; table?: string; source?: DatasheetSource; offset: number; onError(e: unknown): void }
 export interface Datasheet {
   win: MdiWindow;
   refresh(): Promise<void>;
@@ -27,10 +27,11 @@ interface Commands {
 }
 
 export async function openDatasheet(o: DatasheetOptions): Promise<Datasheet> {
-  const data = await DatasheetData.open(o.vdb, o.schema, o.table);
+  const data = await DatasheetData.open(o.vdb, o.schema, o.table ?? '', o.source);
   const doc = o.mdiHost.ownerDocument;
+  const winTitle = () => (o.source ? `${o.source.title} : Select Query` : `${data.def.name} : Table`);
   const win = createMdiWindow(o.mdiHost, {
-    title: `${data.def.name} : Table`, icon: iconUrl(ICONS.table), x: 40 + o.offset * 22, y: 40 + o.offset * 22, width: 560, height: 320, resizable: true,
+    title: winTitle(), icon: iconUrl(o.source ? ICONS.query : ICONS.table), x: 40 + o.offset * 22, y: 40 + o.offset * 22, width: 560, height: 320, resizable: true,
   });
   let toolbar: { refresh(): void } = { refresh() {} };
   const nav = createNavBar();
@@ -172,7 +173,7 @@ export async function openDatasheet(o: DatasheetOptions): Promise<Datasheet> {
       await grid.run(async () => {
         const key = data.keyOf(grid.cur.row);
         await data.reload();
-        win.setTitle(`${data.def.name} : Table`);
+        win.setTitle(winTitle());
         const at = key ? data.indexOf(key) : -1;
         await grid.reset(at >= 0 ? at : grid.cur.row);
       });

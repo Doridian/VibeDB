@@ -57,6 +57,7 @@ export class DatasheetGrid {
   private dropdown: LookupDropdown | null = null;
   private queue: Promise<unknown> = Promise.resolve();
   private loading = false;
+  private warned = false;
 
   constructor(private readonly doc: Document, private readonly data: DatasheetData, private readonly host: GridHost) {
     this.head = h('div', { class: 'ds-head' });
@@ -451,6 +452,11 @@ export class DatasheetGrid {
     if (this.dropdown && ['ArrowDown', 'ArrowUp', 'Enter'].includes(e.key)) {
       e.preventDefault();
       if (e.key === 'Enter') this.dropdown.pick(); else this.dropdown.move(e.key === 'ArrowDown' ? 1 : -1);
+      return;
+    }
+    if (this.data.readOnly && this.data.source && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      if (!this.warned) { this.warned = true; void this.message(this.data.readOnlyReason!).then(() => { this.warned = false; }); }
       return;
     }
     switch (e.key) {
