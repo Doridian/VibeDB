@@ -1,0 +1,35 @@
+/* Relationships window: toolbar (reuses .dbw-tool from shell.css) over a scrollable canvas of field lists and join lines. */
+.rel { display: flex; flex-direction: column; padding: 2px; box-sizing: border-box; gap: 2px; }
+.rel-toolbar { flex: none; }
+.rel-canvas { flex: 1; min-height: 0; overflow: auto; position: relative; background: #808080; box-shadow: var(--w98-sunken); outline: none; }
+.rel-surface { position: relative; }
+.rel-lines { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; }
+.rel-line { fill: none; stroke: #000; stroke-width: 1; }
+.rel-line-hit { fill: none; stroke: transparent; stroke-width: 9; pointer-events: stroke; cursor: pointer; }
+.rel-selected .rel-line { stroke-width: 3; }
+.rel-mark { font-size: 12px; font-weight: bold; fill: #000; paint-order: stroke; stroke: #808080; stroke-width: 3px; pointer-events: none; }
+
+.rel-list {
+  position: absolute; box-sizing: border-box; padding: 2px; background: var(--w98-face); box-shadow: var(--w98-raised);
+  display: flex; flex-direction: column;
+}
+.rel-list-title {
+  flex: none; height: 18px; line-height: 18px; padding: 0 3px; box-sizing: border-box; overflow: hidden; white-space: nowrap;
+  text-overflow: ellipsis; cursor: default; color: #fff; background: linear-gradient(90deg, var(--w98-inactive-from), var(--w98-inactive-to)); font-weight: bold;
+}
+.rel-list.rel-sel .rel-list-title { background: linear-gradient(90deg, var(--w98-title-from), var(--w98-title-to)); }
+.rel-list-body { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; background: #fff; box-shadow: var(--w98-sunken); }
+.rel-field { height: 15px; line-height: 15px; padding: 0 3px; box-sizing: border-box; white-space: nowrap; overflow: hidden; cursor: default; }
+.rel-field.rel-key { font-weight: bold; }
+.rel-field.rel-drop { background: #000080; color: #fff; }
+.rel-grip { position: absolute; right: 0; bottom: 0; width: 12px; height: 12px; cursor: nwse-resize; }
+
+.rel-dlg { display: flex; flex-direction: column; gap: 6px; min-width: 430px; }
+.rel-dlg-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 8px; }
+.rel-dlg-grid .cb98 { width: 100%; }
+.rel-dlg-head { font-weight: bold; }
+.rel-dlg-opts { display: flex; flex-direction: column; gap: 3px; padding-left: 2px; }
+.rel-dlg-opts .rel-sub { padding-left: 18px; }
+.rel-dlg-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.rel-join-opt { display: flex; align-items: flex-start; gap: 4px; margin-bottom: 6px; max-width: 360px; }
+.rel-show-list { width: 100%; height: 150px; box-sizing: border-box; }

@@ -59,9 +59,16 @@ export class AccessSession extends RunSession {
   private currentDb(): DatabaseObject {
     if (!this.currentDbObj) {
       const db = this.db();
-      this.currentDbObj = new DatabaseObject(new LazyConnection(() => db.connect(this.ctx.dbPath), this.ctx.dbPath, db), this.ctx.dbName);
+      this.currentDbObj = new DatabaseObject(new LazyConnection(() => this.connectWithKeys(db), this.ctx.dbPath, db), this.ctx.dbName);
     }
     return this.currentDbObj;
+  }
+
+  /** The program's connection to the .vdb, enforcing relationships (SQLite leaves foreign keys off per connection). */
+  private async connectWithKeys(db: DbSession): Promise<DbConnection> {
+    const conn = await db.connect(this.ctx.dbPath);
+    await conn.execute('PRAGMA foreign_keys=ON');
+    return conn;
   }
 
   /** Runs one procedure of a standard module (the Run Sub command); the program ends when it returns and no form is open. */

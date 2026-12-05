@@ -39,6 +39,7 @@ src/
                      tables (schemaStore.ts), values between database and user (fieldValues.ts)
   tableDesign/       Table Design view: DOM-free model (designModel.ts), properties per type, save flow, window
   datasheet/         Datasheet view: data layer (datasheetData.ts), virtualised grid, lookups, Find
+  relationships/     Relationships window: layout model, field lists and join lines, dialogs (data side: schema/relationships.ts)
   shell/             main window, Database Window, icons
   vba/               AccessSession (RunSession + CurrentDb), the module workspace (code windows, Run Sub)
   dev/               browser harness (sql.js); not part of the production build

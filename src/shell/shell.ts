@@ -12,6 +12,9 @@ import { h } from '@vb/ui98/dom';
 import { parseDbError, type VdbApi } from '../backend/vdbApi';
 import { VdbFile } from '../db/vdbFile';
 import { SchemaStore } from '../schema/schemaStore';
+import { RelationshipStore } from '../schema/relationships';
+import { openRelationshipsWindow, type RelationshipsWindow } from '../relationships/relationshipsWindow';
+import { REL_ICONS } from '../relationships/relationshipIcons';
 import { VbaWorkspace, type Immediate } from '../vba/vbaWorkspace';
 import { DatabaseWindow, type Category, type CreateHow } from './databaseWindow';
 import { ICONS } from './icons';
@@ -36,6 +39,7 @@ export class Shell {
   readonly workspace: VbaWorkspace;
   private vdb: VdbFile | null = null;
   private schema: SchemaStore | null = null;
+  private relationships: RelationshipsWindow | null = null;
   private dbWindow: DatabaseWindow | null = null;
   private tableWindows = new Map<string, Datasheet>();
   /** Open Table Design windows by lower-case table name ('' keys are new, unsaved tables). */
@@ -84,6 +88,7 @@ export class Shell {
       { separator: true },
       { icon: ICONS.database, title: 'Database Window (F11)', action: () => this.showDatabaseWindow(), enabled: () => !!this.vdb },
       { icon: ICONS.module, title: 'New Module', action: () => void this.create('module', 'design'), enabled: () => !!this.vdb },
+      { icon: REL_ICONS.window, title: 'Relationships', action: () => void this.showRelationships(), enabled: () => !!this.vdb },
       { separator: true },
       { icon: ICONS.run, title: 'Run Sub (F5)', action: () => void this.workspace.run(), enabled: () => !!this.vdb && !this.workspace.running },
       { icon: ICONS.stop, title: 'Reset', action: () => this.workspace.stop(), enabled: () => this.workspace.running },
@@ -136,6 +141,10 @@ export class Shell {
           { label: '&Report', action: () => void this.create('report', 'design'), enabled: hasDb },
           { label: '&Module', action: () => void this.create('module', 'design'), enabled: hasDb },
         ],
+      },
+      {
+        label: '&Tools',
+        items: [{ label: '&Relationships...', action: () => void this.showRelationships(), enabled: hasDb }],
       },
       {
         label: '&Run',
@@ -220,6 +229,7 @@ export class Shell {
     await this.workspace.unload();
     for (const d of this.tableWindows.values()) d.win.close();
     this.tableWindows.clear();
+    this.relationships?.win.close();
     for (const d of this.designWindows) d.design.win.close();
     this.designWindows.clear();
     this.dbWindow?.dispose();
@@ -314,6 +324,7 @@ export class Shell {
           else if (old) void old.refresh().catch(e => this.showError(e));
           entry.name = saved;
           this.showDatabaseWindowCategory('table');
+          this.refreshRelationships();
         },
         openDatasheet: n => void this.open('table', n),
         onError: e => void this.showError(e),
@@ -328,6 +339,34 @@ export class Shell {
     } catch (e) {
       await this.showError(e);
     }
+  }
+
+  /** The Relationships window (one per database). */
+  private async showRelationships(): Promise<void> {
+    if (!this.vdb || !this.schema) return;
+    if (this.relationships) { this.relationships.win.activate(); return; }
+    const schema = this.schema;
+    try {
+      const w = await openRelationshipsWindow({
+        mdiHost: this.layout.mdiHost, api: new RelationshipStore(this.vdb, schema),
+        tables: () => schema.tableNames(), tableDef: n => schema.get(n),
+        openDesign: n => void this.openDesign(n),
+        onError: e => void this.showError(e),
+      });
+      this.relationships = w;
+      const prev = w.win.onClose;
+      w.win.onClose = () => {
+        const ok = prev ? prev() : true;
+        if (ok !== false && this.relationships === w) this.relationships = null;
+        return ok;
+      };
+    } catch (e) {
+      await this.showError(e);
+    }
+  }
+
+  private refreshRelationships(): void {
+    void this.relationships?.refresh().catch(e => this.showError(e));
   }
 
   private closeTableWindow(name: string): void {
@@ -346,6 +385,7 @@ export class Shell {
     if (cat === 'table') {
       this.closeTableWindow(name);
       await this.schema!.drop(name);
+      this.refreshRelationships();
       return;
     }
     await this.vdb.deleteObject(cat, name);
@@ -357,6 +397,7 @@ export class Shell {
     if (cat === 'table') {
       this.closeTableWindow(from);
       await this.schema!.rename(from, to);
+      this.refreshRelationships();
       return;
     }
     await this.vdb.renameObject(cat, from, to);

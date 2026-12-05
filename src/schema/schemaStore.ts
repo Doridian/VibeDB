@@ -14,6 +14,7 @@ import {
   autoNumberTriggerName, autoNumberTriggerSql, createAllSql, createIndexesSql, createTableSql, declMatches, declType,
   inferField, indexSqlName, q, rowidField, validateTableDef,
 } from './ddl';
+import { relationshipsUsing, renameFieldsInRelationships, renameTableInRelationships } from './relationships';
 import { TEXT_SIZE_DEFAULT, normalizeField, primaryKey, type FieldDef, type IndexDef, type TableDef } from './types';
 
 /** What vdb_tabledefs keeps per table (the structure comes from SQLite). */
@@ -26,7 +27,7 @@ interface StoredMeta {
 }
 
 /** A foreign key as PRAGMA foreign_key_list reports it (one entry per key, columns in order). */
-interface ForeignKey { parent: string; from: string[]; to: (string | null)[]; onUpdate: string; onDelete: string }
+export interface ForeignKey { parent: string; from: string[]; to: (string | null)[]; onUpdate: string; onDelete: string }
 
 /** Thrown by `alter` when the change would lose data and `force` was not given; `warnings` say what would be lost. */
 export class DataLossError extends Error {
@@ -85,6 +86,12 @@ export class SchemaStore {
   async get(name: string): Promise<TableDef | null> {
     return this.read(this.db, name);
   }
+
+  /** `get` through `run` (inside a transaction). */
+  getWith(run: SqlRunner, name: string): Promise<TableDef | null> { return this.read(run, name); }
+
+  /** The foreign keys of `table` through `run`. */
+  foreignKeysWith(run: SqlRunner, table: string): Promise<ForeignKey[]> { return this.foreignKeys(run, table); }
 
   /** The TableDef of `name` through `run` (the database, or inside a transaction). */
   private async read(run: SqlRunner, name: string): Promise<TableDef | null> {
@@ -270,6 +277,8 @@ export class SchemaStore {
   async drop(name: string): Promise<void> {
     if (!isUserTable(name)) throw fail(3011, `The table '${name}' does not exist.`);
     await this.db.transaction(async tx => {
+      const related = (await this.foreignKeys(tx, name)).length || (await this.childKeys(tx, name)).length || (await relationshipsUsing(tx, name)).length;
+      if (related) throw fail(3303, `You can't delete the table '${name}': it is part of one or more relationships. Delete them in the Relationships window first.`);
       await tx.execute(`DROP TABLE ${q(name)}`);
       await tx.execute('DELETE FROM vdb_tabledefs WHERE name = ?', [name]);
     });
@@ -315,6 +324,7 @@ export class SchemaStore {
     }
     if (lc(from) !== lc(to)) await run.execute('DELETE FROM vdb_tabledefs WHERE name = ?', [to]);
     await run.execute('UPDATE vdb_tabledefs SET name = ? WHERE name = ?', [to, from]);
+    await renameTableInRelationships(run, from, to);
   }
 
   /**
@@ -343,7 +353,14 @@ export class SchemaStore {
         await this.renameIn(tx, cur, def.name);
         cur = (await this.read(tx, def.name))!;
       }
+      // fields that other tables' foreign keys point at are renamed in place first: SQLite then updates those keys too
+      const renames = fieldRenames(cur, def);
+      if (await this.renameReferencedColumns(tx, cur, def)) cur = (await this.read(tx, cur.name))!;
       const c = cur;
+      const gone = new Set(c.fields.filter(f => !def.fields.some(x => sourceOf(x, c) === f)).map(f => lc(f.name)));
+      const usedBy = gone.size ? await relationshipsUsing(tx, c.name, gone) : [];
+      if (usedBy.length) throw fail(3303, `A field you deleted is part of the relationship '${usedBy[0].name}'. Delete the relationship in the Relationships window first.`);
+      await renameFieldsInRelationships(tx, c.name, renames);
       const identity = def.fields.length === c.fields.length && def.fields.every((f, i) => sourceOf(f, c) === c.fields[i]);
       if (identity && sameStructure(c, def)) {
         await this.saveMeta(tx, def);   // only properties changed (or only the name)
@@ -361,6 +378,35 @@ export class SchemaStore {
       await this.requiredCheck(tx, c, def);
       await this.rebuild(tx, c, def, fks);
     }, { foreignKeysOff: true });
+  }
+
+  /** Renames columns that other tables' foreign keys reference (ALTER TABLE RENAME COLUMN rewrites those keys). */
+  private async renameReferencedColumns(tx: SqlRunner, cur: TableDef, def: TableDef): Promise<boolean> {
+    const referenced = new Set((await this.childKeys(tx, cur.name)).flatMap(c => c.fk.to.filter((x): x is string => x !== null)).map(lc));
+    let any = false;
+    for (const f of def.fields) {
+      const src = sourceOf(f, cur);
+      if (!src || lc(src.name) === lc(f.name) || !referenced.has(lc(src.name))) continue;
+      if (cur.fields.some(x => lc(x.name) === lc(f.name))) continue;   // the name is still another column's: checkChildKeys refuses
+      await tx.execute('PRAGMA legacy_alter_table=OFF');
+      await tx.execute(`ALTER TABLE ${q(cur.name)} RENAME COLUMN ${q(src.name)} TO ${q(f.name)}`);
+      f.sourceName = f.name;
+      any = true;
+    }
+    return any;
+  }
+
+  /**
+   * Rebuilds `table` unchanged except for its foreign keys, which become `fks` (the Relationships window's enforced
+   * relationships). Inside a transaction with foreign keys off; existing records that break a new key are refused.
+   */
+  async rebuildWithKeys(tx: SqlRunner, table: string, fks: ForeignKey[]): Promise<void> {
+    const cur = await this.read(tx, table);
+    if (!cur) throw fail(3011, `The table '${table}' does not exist.`);
+    const blockers = await this.rebuildBlockers(tx, cur.name);
+    if (blockers.length) throw fail(3010, `VibeDB cannot change the keys of '${cur.name}' because its SQL uses ${blockers.join(', ')}. Change it with SQL instead.`);
+    const def: TableDef = { ...cur, fields: cur.fields.map(f => ({ ...f, sourceName: f.name })) };
+    await this.rebuild(tx, cur, def, fks.map(foreignKeySql));
   }
 
   /** The rebuild itself (inside alter's transaction, foreign keys off). */
@@ -424,10 +470,7 @@ export class SchemaStore {
       });
       const self = lc(fk.parent) === lc(cur.name);
       const to = fk.to.map(c => (c === null ? null : self ? newName(c) ?? c : c));
-      const toSql = to.every(c => c === null) ? '' : ` (${to.map(c => q(c!)).join(', ')})`;
-      const act = (what: string, a: string) => (a && a.toUpperCase() !== 'NO ACTION' ? ` ON ${what} ${a.toUpperCase()}` : '');
-      out.push(`FOREIGN KEY (${from.map(q).join(', ')}) REFERENCES ${q(self ? def.name : fk.parent)}${toSql}` +
-        `${act('UPDATE', fk.onUpdate)}${act('DELETE', fk.onDelete)}`);
+      out.push(foreignKeySql({ ...fk, from, to, parent: self ? def.name : fk.parent }));
     }
     return out;
   }
@@ -438,9 +481,9 @@ export class SchemaStore {
       const s = sourceOf(f, cur);
       return s && lc(s.name) === lc(old) && lc(f.name) === lc(old);
     });
-    const pk = primaryKey(cur)?.fields.map(x => x.name) ?? [];
     for (const { child, fk } of await this.childKeys(run, cur.name)) {
-      const cols = fk.to.some(c => c === null) ? pk : fk.to as string[];
+      // a key without columns points at the primary key, whatever its fields are called
+      const cols = fk.to.filter((c): c is string => c !== null);
       for (const c of cols) {
         if (!kept(c)) throw fail(3303, `The field '${c}' is part of a relationship with '${child}'. Delete the relationship first.`);
       }
@@ -501,6 +544,23 @@ export class SchemaStore {
       if (n) throw fail(3314, `${n} record${n === 1 ? ' has' : 's have'} no value in '${f.name}', which would now be Required.`);
     }
   }
+}
+
+/** The FOREIGN KEY clause of `fk`. */
+function foreignKeySql(fk: ForeignKey): string {
+  const toSql = fk.to.every(c => c === null) ? '' : ` (${fk.to.map(c => q(c!)).join(', ')})`;
+  const act = (what: string, a: string) => (a && a.toUpperCase() !== 'NO ACTION' ? ` ON ${what} ${a.toUpperCase()}` : '');
+  return `FOREIGN KEY (${fk.from.map(q).join(', ')}) REFERENCES ${q(fk.parent)}${toSql}${act('UPDATE', fk.onUpdate)}${act('DELETE', fk.onDelete)}`;
+}
+
+/** Fields of `cur` that `def` renames: lower-case old name -> new name. */
+function fieldRenames(cur: TableDef, def: TableDef): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const f of def.fields) {
+    const src = sourceOf(f, cur);
+    if (src && src.name !== f.name) out.set(lc(src.name), f.name);
+  }
+  return out;
 }
 
 /** The field of `cur` that `f` takes its data from (see planAlter). */

@@ -322,7 +322,9 @@ describe.each(BACKENDS)('SchemaStore on %s', (_name, make) => {
     expect(await errNo(store.alter('Pets', { ...pets, fields: pets.fields.filter(f => f.name !== 'Owner') }, { force: true }))).toBe(3303);
     const owners = (await store.get('Owners'))!;
     const renamedId = { ...owners, fields: owners.fields.map(f => (f.name === 'ID' ? { ...f, name: 'OwnerID', sourceName: 'ID' } : f)) };
-    expect(await errNo(store.alter('Owners', renamedId))).toBe(3303);
+    // renaming the key the child points at is allowed: the child's foreign key follows the new name
+    await store.alter('Owners', renamedId);
+    expect((await vdb.query('PRAGMA foreign_key_list(Pets)')).rows[0][4]).toBe('OwnerID');
   });
 
   it('refuses to rebuild tables whose SQL it cannot reproduce', async () => {

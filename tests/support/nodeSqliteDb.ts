@@ -64,7 +64,7 @@ export class NodeSqliteDb implements DatabaseApi {
     }
     let conn: DatabaseSync;
     try {
-      conn = new DatabaseSync(path, { timeout: 2000 });
+      conn = new DatabaseSync(path, { timeout: 2000, enableForeignKeyConstraints: false });
       // a file that is not a database fails here rather than on the first query
       try { conn.prepare('SELECT count(*) FROM sqlite_master').get(); } catch (e) { conn.close(); throw e; }
     } catch (e) { throw sqlErr(e); }
