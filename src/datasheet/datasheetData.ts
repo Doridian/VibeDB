@@ -147,6 +147,16 @@ export class DatasheetData {
     await this.requery();
   }
 
+  /** Reads field `col`'s lookup list again (the row source table may have changed since). True when it differs now. */
+  async reloadLookup(col: number): Promise<boolean> {
+    const f = this.def.fields[col];
+    if (!f || !f.lookup) return false;
+    const before = JSON.stringify(this.lookups.get(col)?.rows ?? null);
+    const l = await loadLookup(this.vdb, f);
+    if (l) this.lookups.set(col, l); else this.lookups.delete(col);
+    return JSON.stringify(l?.rows ?? null) !== before;
+  }
+
   private async isView(): Promise<boolean> {
     const r = await this.vdb.query("SELECT 1 FROM sqlite_master WHERE type = 'view' AND name = ? COLLATE NOCASE", [this.table]);
     return r.rows.length > 0;

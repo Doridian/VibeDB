@@ -79,7 +79,8 @@ export class DatasheetGrid {
     this.el.addEventListener('mousedown', e => this.onMouseDown(e));
     this.el.addEventListener('contextmenu', e => this.onContextMenu(e));
     this.editor.addEventListener('keydown', e => this.onKey(e));
-    this.editor.addEventListener('input', () => this.onInput());
+    this.editor.addEventListener('input', e => { this.onInput(); this.autoComplete(e); });
+    this.editor.addEventListener('focus', () => void this.refreshLookup());
     this.editor.addEventListener('paste', e => this.onPaste(e));
     this.dropButton.addEventListener('mousedown', e => { e.preventDefault(); e.stopPropagation(); this.toggleDropdown(); });
   }
@@ -466,6 +467,7 @@ export class DatasheetGrid {
       this.cur = { row: Math.max(0, Math.min(this.rowCount - 1, row)), col };
       if (this.cur.row < this.data.count) await this.data.load(this.cur.row, this.cur.row + 1);
       this.loadEditor();
+      void this.refreshLookup();
     }
     if (o.edit) this.startEdit();
     this.scrollIntoView();
@@ -718,6 +720,39 @@ export class DatasheetGrid {
     if (a === b || (a === 0 && b === v.length)) return null;
     const text = v.slice(a, b);
     return { text, like: a === 0 ? 'start' : b === v.length ? 'end' : 'any' };
+  }
+
+  /** Typing in a lookup cell completes the text with the first list item that starts with it (the rest stays selected). */
+  private autoComplete(e: Event): void {
+    const col = this.cur.col, l = this.data.lookup(col);
+    if (!l || !(e instanceof InputEvent) || e.inputType !== 'insertText' || this.editor.readOnly) return;
+    const ed = this.editor, typed = ed.value;
+    if (!typed || ed.selectionStart !== typed.length) return;
+    const lower = typed.toLowerCase();
+    const hit = l.rows.map(r => r[l.shown]).find(v => v !== null && typeof v !== 'object' && String(v).toLowerCase().startsWith(lower));
+    if (hit === undefined) return;
+    const full = typed + String(hit).slice(typed.length);
+    if (full === typed) return;
+    ed.value = full;
+    ed.setSelectionRange(typed.length, full.length);
+  }
+
+  private refreshing = false;
+  /** Reads the current cell's lookup list again, as the editor gets the focus (the row source may have changed). */
+  private async refreshLookup(): Promise<void> {
+    const col = this.cur.col;
+    if (this.refreshing || !this.data.lookup(col)) return;
+    this.refreshing = true;
+    try {
+      if (await this.data.reloadLookup(col)) {
+        if (this.dropdown) { this.dropdown.close(); }
+        this.render();
+      }
+    } catch (e) {
+      this.host.error(e);
+    } finally {
+      this.refreshing = false;
+    }
   }
 
   /** The Input Mask the editor enforces in field `col` (a Text field with a mask, not the Password one), or null. */
