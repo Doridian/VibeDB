@@ -6,3 +6,4 @@ src-tauri/gen/
 *.vdb-wal
 *.vdb-shm
 .direnv/
+.claude/

@@ -51,6 +51,8 @@ src/
   demo/              the Vibe Traders sample database (vibeTraders.ts), built through the stores; Help > Sample Database
   shell/             main window, Database Window, icons
   vba/               AccessSession (RunSession + CurrentDb + open forms), the module workspace (code windows, Run Sub, form modules, openForm)
+  importExport/      File > Get External Data / Export: CSV parser and writer (csv.ts), the Text Import Wizard (textImport*.ts), Access import
+                     through mdb-reader (mdbImport.ts), .vdb / SQLite import (vdbImport.ts), CSV and plain-SQLite export (exportData.ts)
   dev/               browser harness (sql.js); not part of the production build
 src-tauri/           the Tauri crate; compiles VibeBasic's Rust modules in by #[path] and adds src/vdb.rs
 vendor/vibebasic/    VibeBasic (our fork's `vibedb` branch: a release tag plus our patches); imported as `@vb/...`
@@ -79,3 +81,7 @@ vendor/vibebasic/    VibeBasic (our fork's `vibedb` branch: a release tag plus o
   the calculated controls' functions (same `Me`), and a `Nz` helper module. The program keeps
   running while a form is open; further forms open in the same session. Controls are VibeBasic's `renderControl` views in
   our own window; `FormRuntime` owns records, buffer and events, and `Me` / controls are our own VBObjects.
+- **Import and export** (`src/importExport/`): other databases are read through a second connection of the same `VdbApi`
+  (no ATTACH, so it behaves the same on Rust SQLite and sql.js). `mdb-reader` needs a `Buffer`: `openMdb` imports the
+  `buffer` package on demand and both load only when an Access file is imported (separate chunks in `vite build`). In the
+  browser harness a text file for the Text Import Wizard is `localStorage['vibebasic.fs:<path>']`; the file prompt takes any typed name.

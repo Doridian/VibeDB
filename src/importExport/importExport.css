@@ -1,0 +1,31 @@
+/* Import and export dialogs: the Text Import / Export wizards and the table picker. */
+.ie { display: flex; flex-direction: column; gap: 8px; width: 560px; height: 360px; box-sizing: border-box; }
+.ie-text { line-height: 14px; max-width: 540px; }
+.ie-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ie-group-box { display: flex; flex-direction: column; gap: 3px; padding: 6px 8px; border: 1px solid #808080; box-shadow: 1px 1px 0 #fff, inset 1px 1px 0 #fff; }
+.ie-group-title { margin-bottom: 2px; }
+.ie-radio { display: inline-flex; align-items: center; gap: 4px; }
+.ie-input { height: 21px; box-sizing: border-box; background: #fff; box-shadow: var(--w98-sunken); border: 0; padding: 2px 4px; font: inherit; }
+.ie-input.narrow { width: 24px; text-align: center; }
+.ie .cb98 { width: 150px; height: 21px; }
+.ie .cb98.wide { width: 240px; }
+.ie-label { flex: none; min-width: 80px; }
+.ie-grow { flex: 1; min-height: 0; }
+.ie-sub { margin-left: 22px; display: flex; align-items: center; gap: 6px; }
+
+.ie-preview { flex: 1; min-height: 0; overflow: auto; background: #fff; box-shadow: var(--w98-sunken); }
+.ie-preview table { border-collapse: collapse; min-width: 100%; }
+.ie-preview th { position: sticky; top: 0; background: var(--w98-face); box-shadow: var(--w98-raised); padding: 1px 6px; font-weight: normal; text-align: left; white-space: nowrap; max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
+.ie-preview th.bold { font-weight: bold; }
+.ie-preview td { border: 1px solid #c0c0c0; padding: 0 4px; white-space: nowrap; max-width: 160px; overflow: hidden; text-overflow: ellipsis; height: 17px; }
+.ie-preview th.sel, .ie-preview td.sel { background: #000080; color: #fff; box-shadow: none; }
+
+.ie-list { flex: 1; min-height: 0; overflow: auto; background: #fff; box-shadow: var(--w98-sunken); padding: 1px; outline: none; }
+.ie-item { display: flex; align-items: center; gap: 4px; padding: 0 2px; line-height: 17px; cursor: default; }
+.ie-item .ie-name { padding: 0 2px; }
+.ie-detail { margin-left: auto; color: #808080; padding-left: 12px; }
+.ie-group { font-weight: bold; padding: 4px 2px 1px; }
+.ie-side { display: flex; flex-direction: column; gap: 6px; }
+.ie-side button { min-width: 84px; }
+.ie-cols { display: flex; gap: 8px; flex: 1; min-height: 0; }
+.ie-note { color: #404040; }

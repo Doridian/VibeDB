@@ -7,7 +7,7 @@ import { buildLayout, type IdeLayout } from '@vb/ide/layout';
 import { createImmediateWindow } from '@vb/ide/immediate';
 import { bindShortcuts, createMenubar, type MenuDef, type MenuItem } from '@vb/ui98/menubar';
 import { createToolbar } from '@vb/ui98/toolbar';
-import { messageBox98, showDialog98 } from '@vb/ui98/dialogs';
+import { inputBox98, messageBox98, showDialog98 } from '@vb/ui98/dialogs';
 import { h } from '@vb/ui98/dom';
 import { parseDbError, type VdbApi } from '../backend/vdbApi';
 import { VdbFile } from '../db/vdbFile';
@@ -30,6 +30,7 @@ import { shellRunUi } from './queryUi';
 import { openQueryDesign, type QueryDesign } from '../query/design/queryDesign';
 import { FormDesigns } from '../forms/design/formShell';
 import { FD_ICONS } from '../forms/design/formIcons';
+import { exportSelected, importExternalData, type Changed, type ImportExportContext } from '../importExport';
 import './shell.css';
 
 const VDB_FILTER = [{ name: 'VibeDB Database', extensions: ['vdb'] }];
@@ -132,13 +133,16 @@ export class Shell {
         { separator: true, label: '' },
         { label: '&Save', shortcut: 'Ctrl+S', action: () => void this.workspace.flush().catch(e => this.showError(e)), enabled: hasDb },
         { separator: true, label: '' },
+        { label: 'Get &External Data', submenu: [{ label: '&Import...', action: () => void this.importExport(importExternalData), enabled: hasDb }], enabled: hasDb },
+        { label: '&Export...', action: () => void this.importExport(exportSelected), enabled: hasDb },
+        { separator: true, label: '' },
         { label: 'Recent &Files', submenu: [], enabled: () => this.recent.list().length > 0 },
         { separator: true, label: '' },
         { label: 'E&xit', action: () => void this.exit() },
       ],
     };
     // the submenu is rebuilt from the list each time the menu opens
-    Object.defineProperty(file.items[6], 'submenu', { get: recentItems });
+    Object.defineProperty(file.items.find(i => i.label === 'Recent &Files')!, 'submenu', { get: recentItems });
     return [
       file,
       {
@@ -592,6 +596,25 @@ export class Shell {
     if (cat === 'form') await this.workspace.flush();
     await this.vdb.renameObject(cat, from, to);
     if (cat === 'form') this.forms.renamed(from, to);
+  }
+
+  /** File > Get External Data / Export (src/importExport): what they add shows up in the Database Window. */
+  private async importExport(run: (ctx: ImportExportContext) => Promise<void>): Promise<void> {
+    if (!this.vdb || !this.schema || !this.queries) return;
+    await run({
+      doc: this.doc, backend: this.backend, vdbApi: this.vdbApi, vdb: this.vdb, schema: this.schema, queries: this.queries,
+      selection: () => (this.dbWindow?.selectedName ? { cat: this.dbWindow.currentCategory, name: this.dbWindow.selectedName } : null),
+      askParameter: async name => {
+        const v = await inputBox98(this.doc, { prompt: name, title: 'Enter Parameter Value', defaultText: '' });
+        return v === '' ? null : v;
+      },
+      changed: (kinds: Set<Changed>) => {
+        for (const k of kinds) this.showDatabaseWindowCategory(k);
+        if (kinds.has('table')) this.refreshRelationships();
+        if (kinds.has('module')) void this.workspace.load(this.vdb!).catch(e => this.showError(e));
+      },
+      showError: e => this.showError(e),
+    });
   }
 
   private async notYet(what: string): Promise<void> {
