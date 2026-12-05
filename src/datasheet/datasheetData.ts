@@ -372,14 +372,16 @@ export class DatasheetData {
     const sql = names.length
       ? `INSERT INTO ${q(this.def.name)} (${names.map(n => q(this.col(n).name)).join(', ')}) VALUES (${names.map(() => '?').join(', ')})`
       : `INSERT INTO ${q(this.def.name)} DEFAULT VALUES`;
-    const r = await this.vdb.execute(sql, names.map(n => values[n]));
+    const given = (c: string) => { const n = names.find(x => q(this.col(x).name) === c); return n === undefined ? null : values[n]; };
     let key: RecordKey;
-    if (this.identity.rowid) key = [r.lastInsertRowid];
-    else {
-      key = this.identity.cols.map(c => {
-        const n = names.find(x => q(this.col(x).name) === c);
-        return n === undefined ? null : values[n];
-      });
+    if (this.identity.rowid) key = [(await this.vdb.execute(sql, names.map(n => values[n]))).lastInsertRowid];
+    else if (this.identity.cols.every(c => given(c) !== null)) {
+      await this.vdb.execute(sql, names.map(n => values[n]));
+      key = this.identity.cols.map(given);
+    } else {
+      // a key column left to its SQL default: the database says what it got
+      const r = await this.vdb.query(`${sql} RETURNING ${this.identity.cols.join(', ')}`, names.map(n => values[n]));
+      key = r.rows[0] ?? this.identity.cols.map(given);
     }
     this.keys.push(key);
     this.total++;

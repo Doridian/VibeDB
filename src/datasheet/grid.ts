@@ -187,10 +187,13 @@ export class DatasheetGrid {
 
   /** Runs `fn` after everything queued before it; failures go to the host. */
   run<T>(fn: () => Promise<T>): Promise<T | undefined> {
-    const p = this.queue.then(fn).catch(e => { this.host.error(e); return undefined; });
+    this.pending++;
+    const p = this.queue.then(fn).catch(e => { this.host.error(e); return undefined; }).finally(() => { this.pending--; });
     this.queue = p;
     return p;
   }
+  /** Moves and saves still queued: keys typed meanwhile wait for them (see typeWhileBusy). */
+  private pending = 0;
 
   /** The values of row `row` as shown (saved values with the buffer on top), or undefined while not read yet. */
   values(row: number): DbValue[] | undefined {
@@ -414,6 +417,15 @@ export class DatasheetGrid {
 
   /** Saves the record buffer; false (after saying why) when it could not be saved. */
   async saveRecord(): Promise<boolean> {
+    // one save at a time: a second call (a double click on Save ...) waits for the first and finds nothing left to save
+    while (this.saving) await this.saving;
+    const p = this.saveRecordNow();
+    this.saving = p.then(() => undefined, () => undefined).finally(() => { this.saving = null; });
+    return p;
+  }
+  private saving: Promise<unknown> | null = null;
+
+  private async saveRecordNow(): Promise<boolean> {
     const row = this.bufferRow;
     if (row === null) return true;
     const names = Object.keys(this.buffer);
@@ -586,6 +598,7 @@ export class DatasheetGrid {
       if (!this.warned) { this.warned = true; void this.message(this.data.readOnlyReason!).then(() => { this.warned = false; }); }
       return;
     }
+    if (this.pending > 0 && this.typeWhileBusy(e)) return;
     const mask = this.maskOf(this.cur.col);
     if (mask && this.maskKey(e, mask)) return;
     switch (e.key) {
@@ -720,6 +733,31 @@ export class DatasheetGrid {
     if (a === b || (a === 0 && b === v.length)) return null;
     const text = v.slice(a, b);
     return { text, like: a === 0 ? 'start' : b === v.length ? 'end' : 'any' };
+  }
+
+  /**
+   * A character or Backspace typed while a move or save is still running would land in the cell being left (and be lost
+   * when the editor is loaded for the next one): it is queued behind them and typed into the cell that is current then.
+   */
+  private typeWhileBusy(e: KeyboardEvent): boolean {
+    if (e.ctrlKey || e.metaKey || e.altKey || (e.key.length !== 1 && e.key !== 'Backspace')) return false;
+    e.preventDefault();
+    const key = e.key;
+    void this.run(async () => {
+      const ed = this.editor;
+      if (ed.readOnly) return;
+      const ev = new KeyboardEvent('keydown', { key, cancelable: true });
+      const mask = this.maskOf(this.cur.col);
+      if (mask) { this.maskKey(ev, mask); return; }
+      if (key === 'Backspace') {
+        if (this.mode === 'select') ed.value = '';
+        else if (ed.selectionStart !== ed.selectionEnd) ed.setRangeText('', ed.selectionStart, ed.selectionEnd, 'end');
+        else if (ed.selectionStart > 0) ed.setRangeText('', ed.selectionStart - 1, ed.selectionStart, 'end');
+      } else if (this.mode === 'select') { ed.value = key; ed.setSelectionRange(1, 1); }
+      else ed.setRangeText(key, ed.selectionStart, ed.selectionEnd, 'end');
+      this.onInput();
+    });
+    return true;
   }
 
   /** Typing in a lookup cell completes the text with the first list item that starts with it (the rest stays selected). */
