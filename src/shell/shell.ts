@@ -23,6 +23,9 @@ import { openTableDesign, type TableDesign } from '../tableDesign/tableDesign';
 import { openDataEntry } from '../tableDesign/dataEntry';
 import { openTableWizard } from '../tableDesign/tableWizard';
 import { RecentFiles } from './recentFiles';
+import { QueryStore } from '../query/queryStore';
+import { runQuery } from '../query/queryRunner';
+import { shellRunUi } from './queryUi';
 import './shell.css';
 
 const VDB_FILTER = [{ name: 'VibeDB Database', extensions: ['vdb'] }];
@@ -41,6 +44,9 @@ export class Shell {
   readonly workspace: VbaWorkspace;
   private vdb: VdbFile | null = null;
   private schema: SchemaStore | null = null;
+  private queries: QueryStore | null = null;
+  /** Datasheets of query results. */
+  private queryResults = new Set<Datasheet>();
   private relationships: RelationshipsWindow | null = null;
   private dbWindow: DatabaseWindow | null = null;
   private tableWindows = new Map<string, Datasheet>();
@@ -210,6 +216,8 @@ export class Shell {
     this.vdb = vdb;
     this.schema = new SchemaStore(vdb);
     await this.schema.cleanup().catch(() => {});
+    this.queries = new QueryStore(vdb, this.schema);
+    await this.queries.refreshViews().catch(() => {});
     this.recent.add(path);
     await this.workspace.load(vdb);
     this.dbWindow = new DatabaseWindow(this.layout.mdiHost, vdb.name, {
@@ -230,6 +238,8 @@ export class Shell {
     const vdb = this.vdb;
     await this.workspace.unload();
     for (const d of this.tableWindows.values()) d.win.close();
+    for (const d of [...this.queryResults]) d.win.close();
+    this.queryResults.clear();
     this.tableWindows.clear();
     this.relationships?.win.close();
     for (const d of this.designWindows) d.design.win.close();
@@ -238,6 +248,7 @@ export class Shell {
     this.dbWindow = null;
     this.vdb = null;
     this.schema = null;
+    this.queries = null;
     await vdb.close().catch(() => {});
     this.refreshUi();
   }
@@ -285,7 +296,34 @@ export class Shell {
       }
       return;
     }
+    if (cat === 'query') { await this.runSavedQuery(name); return; }
     await this.notYet(COMING[cat]);
+  }
+
+  /** Opens a saved query: its datasheet, or for an action query its confirmations. */
+  private async runSavedQuery(name: string): Promise<void> {
+    const q = await this.queries?.get(name);
+    if (!q) return;
+    await this.runSql(q.sql, q.name);
+  }
+
+  /** Runs Jet SQL (a saved query's, or the Query Design view's) with the main window's dialogs. */
+  async runSql(sql: string, title: string): Promise<void> {
+    if (!this.vdb || !this.schema || !this.queries) return;
+    const ui = shellRunUi({
+      doc: this.doc, mdiHost: this.layout.mdiHost, vdb: this.vdb, schema: this.schema, windows: this.queryResults,
+      offset: () => this.tableWindows.size + this.designWindows.size + this.queryResults.size, onError: e => void this.showError(e),
+    });
+    try {
+      const outcome = await runQuery({ vdb: this.vdb, schema: this.schema, queries: this.queries }, sql, title, ui);
+      if (outcome === 'done') {
+        // an action query changed data or made a table
+        for (const d of this.tableWindows.values()) void d.refresh().catch(e => this.showError(e));
+        this.showDatabaseWindowCategory('table');
+      }
+    } catch (e) {
+      await this.showError(e);
+    }
   }
 
   private async design(cat: Category, name: string): Promise<void> {
@@ -421,8 +459,10 @@ export class Shell {
       this.closeTableWindow(name);
       await this.schema!.drop(name);
       this.refreshRelationships();
+      await this.queries?.refreshViews();
       return;
     }
+    if (cat === 'query') { await this.queries!.remove(name); return; }
     await this.vdb.deleteObject(cat, name);
   }
 
@@ -433,8 +473,10 @@ export class Shell {
       this.closeTableWindow(from);
       await this.schema!.rename(from, to);
       this.refreshRelationships();
+      await this.queries?.renameReferences(from, to);
       return;
     }
+    if (cat === 'query') { await this.queries!.rename(from, to); return; }
     await this.vdb.renameObject(cat, from, to);
   }
 

@@ -43,3 +43,6 @@
 /* -- About ------------------------------------------------------------------------------------------------------- */
 .vdb-about { display: flex; flex-direction: column; gap: 4px; padding: 4px 8px; min-width: 260px; }
 .vdb-about-title { font-weight: bold; font-size: 14px; }
+
+/* -- Enter Parameter Value ---------------------------------------------------------------------------------------- */
+.vdb-param { display: flex; flex-direction: column; gap: 6px; min-width: 240px; padding: 4px; }

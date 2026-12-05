@@ -139,6 +139,19 @@ export function defaultFor(f: FieldDef, now = new Date()): DbValue {
 
 const VALUE = '[@value]';
 
+/** Date(), Now() and Time() in a rule as #literals# (the criteria reader has no functions): ">=Date()" works. */
+export function expandRuleFunctions(rule: string, now = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const day = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const time = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+  // outside quoted text only
+  return rule.replace(/"(?:[^"]|"")*"|'(?:[^']|'')*'|\b(Date|Now|Time)\s*\(\s*\)/gi, (m, fn?: string) => {
+    if (!fn) return m;
+    const l = fn.toLowerCase();
+    return l === 'date' ? `#${day}#` : l === 'now' ? `#${day} ${time}#` : `#${time}#`;
+  });
+}
+
 /**
  * A field's Validation Rule as criteria about the value: a rule that starts with an operator (">0", "Between 1 And 9",
  * "Like 'A*'", "Is Not Null", ">0 And <100") is about the field itself, so the value is put in front of each such part.
@@ -165,10 +178,10 @@ export function fieldRuleCriteria(rule: string): string {
 export function ruleProblem(rule: string, field: boolean): string | null {
   if (!rule.trim()) return null;
   try {
-    compileCriteria(field ? fieldRuleCriteria(rule) : rule);
+    compileCriteria(field ? fieldRuleCriteria(expandRuleFunctions(rule)) : expandRuleFunctions(rule));
     return null;
   } catch {
-    return `VibeDB can't read the validation rule '${rule}'. Rules can use comparisons, Like, Between, In, Is Null, And, Or, Not, field names in [brackets] and literal values.`;
+    return `VibeDB can't read the validation rule '${rule}'. Rules can use comparisons, Like, Between, In, Is Null, And, Or, Not, field names in [brackets], literal values and Date(), Now() and Time().`;
   }
 }
 
@@ -180,7 +193,7 @@ export function validateField(f: FieldDef, v: DbValue): string | null {
   if (!rule) return null;
   let test: (field: (name: string) => VBValue) => boolean;
   try {
-    test = compileCriteria(fieldRuleCriteria(rule));
+    test = compileCriteria(fieldRuleCriteria(expandRuleFunctions(rule)));
   } catch {
     return null;   // the designer refuses rules it can't read; one set by SQL is not enforced
   }
@@ -202,7 +215,7 @@ export function validateRecord(t: TableDef, values: Record<string, DbValue>): st
   if (!rule) return null;
   let test: (field: (name: string) => VBValue) => boolean;
   try {
-    test = compileCriteria(rule);
+    test = compileCriteria(expandRuleFunctions(rule));
   } catch {
     return null;
   }

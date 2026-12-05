@@ -55,7 +55,11 @@ describe('fieldValues', () => {
     expect(validateField({ ...newField('T'), validationRule: 'Is Not Null' }, null)).toMatch(/prohibited/);
     expect(validateField({ ...newField('T'), validationRule: 'In ("a", "b")' }, 'B')).toBe(null);
     expect(ruleProblem('>0 And <', true)).toMatch(/can't read/);
-    expect(ruleProblem('>=Date()', true)).toMatch(/can't read/);   // functions: not yet
+    expect(ruleProblem('>=Date()', true)).toBe(null);
+    expect(ruleProblem('>=Len(x)', true)).toMatch(/can't read/);   // other functions: not yet
+    const past = { ...newField('D', 'datetime'), validationRule: '<=Date()' };
+    expect(validateField(past, '2000-01-01')).toBe(null);
+    expect(validateField(past, '2999-01-01')).toMatch(/prohibited/);
     const t = { name: 'T', fields: [newField('Start', 'datetime'), newField('End', 'datetime')], indexes: [], validationRule: '[End] >= [Start]' };
     expect(validateRecord(t, { Start: '2026-01-02', End: '2026-01-01' })).toMatch(/prohibited/);
     expect(validateRecord(t, { start: '2026-01-01', end: '2026-01-02' })).toBe(null);
