@@ -429,7 +429,7 @@ it('clicking the record selector selects the record and the Delete key deletes i
   sel.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
   await settle();
   expect(sel.classList.contains('vfr-picked')).toBe(true);
-  rt.root.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }));
+  (rt as unknown as { root: HTMLElement }).root.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }));
   await until(() => dialogs.some(d => d.includes('delete 1 record')), 'the confirmation');
   await until(() => rt.data!.count === 3, 'the record to go');
   expect((await vdb.query("SELECT COUNT(*) FROM Items WHERE Name = 'Banana'")).rows[0][0]).toBe(0);
