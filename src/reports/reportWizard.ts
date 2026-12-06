@@ -119,7 +119,7 @@ export async function reportWizard(doc: Document, api: ReportWizardApi, initialS
       h('div', { class: 'rw-col' }, h('div', {}, 'Selected Fields:'), selected)));
 
   // -- step 2: grouping levels --
-  const groupFields = h('select', { multiple: false, size: '10', 'aria-label': 'Fields' }) as HTMLSelectElement;
+  const groupFields = h('select', { multiple: true, size: '10', 'aria-label': 'Fields' }) as HTMLSelectElement;
   const groupList = h('div', { class: 'rw-col', style: { gap: '4px', border: '1px solid #808080', background: '#fff', padding: '4px', minHeight: '160px' } });
   const renderGroups = () => {
     const taken = new Set(groups.map(g => g.field.name));
@@ -157,7 +157,7 @@ export async function reportWizard(doc: Document, api: ReportWizardApi, initialS
         h('tr', {}, h('th', {}, 'Field'), ...fns.map(fn => h('th', {}, fn[0].toUpperCase() + fn.slice(1)))),
         ...nums.map(f => h('tr', {}, h('td', {}, f.name), ...fns.map(fn => {
           const set = summary.get(f.name) ?? new Set<SummaryFn>();
-          return h('td', {}, check(`rw-sum-${f.name}-${fn}`.replace(/\W/g, '_'), '', set.has(fn), v => {
+          return h('td', {}, check(`rw-sum-${f.name}-${fn}`.replace(/[^\w-]/g, '_'), '', set.has(fn), v => {
             const s = summary.get(f.name) ?? new Set<SummaryFn>();
             if (v) s.add(fn); else s.delete(fn);
             summary.set(f.name, s);

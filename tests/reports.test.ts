@@ -253,6 +253,9 @@ describe('Vibe Traders reports', () => {
     expect(t).toContain('Grand Total');
     expect(t.filter(x => x.endsWith('%')).length).toBe(90);
     expect(t.some(x => x.startsWith('#'))).toBe(false);
+    const n = lay.pages.length;
+    expect(texts(lay.pages[n - 1])).toContain(`Page ${n} of ${n}`);
+    expect(texts(lay.pages[0])).toContain(`Page 1 of ${n}`);
   });
 
   it('Invoice: one order per page with Page x of y', async () => {

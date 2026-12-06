@@ -20,7 +20,7 @@
 .rw { width: 480px; min-height: 290px; display: flex; flex-direction: column; gap: 8px; }
 .rw-row { display: flex; gap: 6px; align-items: center; }
 .rw-lists { display: flex; gap: 8px; }
-.rw-lists select { width: 100%; min-height: 150px; }
+.rw-lists select[multiple] { width: 100%; min-height: 150px; }
 .rw-moves { display: flex; flex-direction: column; gap: 4px; justify-content: center; }
 .rw-moves button { min-width: 36px; }
 .rw-col { display: flex; flex-direction: column; flex: 1; }
