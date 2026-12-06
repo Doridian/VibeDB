@@ -12,6 +12,7 @@ const FORM_PROPS = new Set([
   'controls', 'dirty', 'newrecord', 'recordset', 'recordsetclone', 'bookmark', 'filter', 'filteron', 'orderby', 'orderbyon',
   'recordsource', 'caption', 'name', 'allowedits', 'allowadditions', 'allowdeletions', 'dataentry', 'currentrecord', 'parent',
   'visible', 'form', 'vdbagg', 'activecontrol', 'count', 'defaultview', 'hwnd', 'painting', 'recordselectors', 'navigationbuttons',
+  'openargs', 'modal', 'popup', 'currentview',
 ]);
 const FORM_METHODS = new Set(['requery', 'refresh', 'undo', 'setfocus', 'recalc', 'repaint']);
 
@@ -35,6 +36,7 @@ export class FormObject implements VBObject {
         const c = n !== undefined ? rt.ctl(n) : undefined;
         if (c) return c.obj;
         if (n !== undefined && rt.hasField(n)) return new FieldObj(rt, n);
+        if (n !== undefined && FORM_PROPS.has(lc(n)) && lc(n) !== 'controls') return this.getMember(n, []);   // [OpenArgs] in an expression
         throw new VBRuntimeError(2465, `VibeDB can't find the field '${toStr(key)}' referred to in your expression.`);
       }
       case 'count': return rt.def.controls.length;
@@ -58,7 +60,11 @@ export class FormObject implements VBObject {
       case 'defaultview': return ({ single: 0, continuous: 1, datasheet: 2 } as const)[rt.props.DefaultView];
       case 'currentrecord': return rt.cur + 1;
       case 'parent': return rt.parent ? (args.length ? rt.parent.obj.getMember('Controls', args) : rt.parent.obj) : Nothing;
-      case 'visible': return true;
+      case 'visible': return rt.parent ? true : rt.visible;
+      case 'openargs': return rt.openArgs;
+      case 'modal': return rt.isDialog;
+      case 'popup': return false;
+      case 'currentview': return rt.props.DefaultView === 'datasheet' ? 2 : 1;
       case 'painting': return true;
       case 'hwnd': return 0;
       case 'form': return args.length ? this.getMember('Controls', args) : this;
@@ -95,7 +101,8 @@ export class FormObject implements VBObject {
       case 'allowadditions': rt.props.AllowAdditions = toBool(value); rt.refreshAll(); return;
       case 'allowdeletions': rt.props.AllowDeletions = toBool(value); return;
       case 'dataentry': rt.props.DataEntry = toBool(value); return rt.requery();
-      case 'painting': case 'visible': return;
+      case 'visible': rt.setVisible(toBool(value)); return;
+      case 'painting': return;
     }
     const c = rt.ctl(name);
     if (c) return c.obj.setMember('Value', args, value);

@@ -55,15 +55,4 @@ export function prepareFormModule(formName: string, def: FormDef, code = def.cod
   };
 }
 
-/** Nz, which code and expressions of the classic tool take for granted; VibeBasic's VBA does not have it. */
-export const ACCESS_HELPERS_MODULE = 'VibeDB_Builtins';
-export const ACCESS_HELPERS_SOURCE = `Option Explicit
-
-Public Function Nz(Value As Variant, Optional ValueIfNull As Variant) As Variant
-    If IsNull(Value) Or IsEmpty(Value) Then
-        If IsMissing(ValueIfNull) Then Nz = "" Else Nz = ValueIfNull
-    Else
-        Nz = Value
-    End If
-End Function
-`;
+// Nz, DLookup and the other functions every program has: src/vba/builtins.ts (added by AccessSession).

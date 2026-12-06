@@ -64,6 +64,8 @@ export interface FormEnv {
   error(e: unknown): void;
   /** Cascade offset for a new window. */
   offset(): number;
+  /** The form's window became the active one. */
+  activated?(rt: FormRuntime): void;
 }
 
 export interface OpenFormOptions {
@@ -71,6 +73,10 @@ export interface OpenFormOptions {
   /** A WHERE condition (Jet SQL) on top of the form's Filter (DoCmd.OpenForm's WhereCondition). */
   where?: string;
   dataMode?: 'add' | 'edit' | 'readOnly';
+  /** DoCmd.OpenForm's WindowMode: hidden opens it invisible; dialog is modal (the caller waits until it is closed or hidden). */
+  windowMode?: 'normal' | 'hidden' | 'icon' | 'dialog';
+  /** Me.OpenArgs. */
+  openArgs?: VBValue;
 }
 
 type Pending = { text: string } | { value: DbValue } | null;
@@ -131,6 +137,12 @@ export class FormRuntime {
   private clone: VBObject | null = null;
   /** Fired events, in order (tests read the trace). */
   readonly trace: string[] = [];
+  /** Me.OpenArgs. */
+  readonly openArgs: VBValue;
+  private shown = true;
+  private veil: HTMLElement | null = null;
+  /** Called when the form is hidden or closed (an acDialog caller waits for that). */
+  private hideWaiters: (() => void)[] = [];
 
   constructor(readonly name: string, readonly def: FormDef, readonly env: FormEnv, readonly parent: FormRuntime | null = null,
     private readonly host: { ctl: Ctl } | null = null, private readonly opts: OpenFormOptions = {}) {
@@ -142,6 +154,7 @@ export class FormRuntime {
     if (opts.dataMode === 'add') this.props.DataEntry = true;
     if (opts.dataMode === 'readOnly') { this.props.AllowEdits = this.props.AllowAdditions = this.props.AllowDeletions = false; }
     this.extraWhere = opts.where ?? null;
+    this.openArgs = opts.openArgs ?? Null;
     this.obj = new FormObject(this);
     env.opened?.(this);
     const prepared = env.prepared(name);
@@ -312,7 +325,20 @@ export class FormRuntime {
       this.win.body.classList.add('vfr-body');
       this.win.body.append(this.root);
       this.win.onClose = () => this.requestClose();
-      this.win.el.addEventListener('mdiactivate', () => { if (!this.closed) void this.run(() => this.fire('Form', 'Activate')); });
+      this.win.el.addEventListener('mdiactivate', () => {
+        if (this.closed) return;
+        this.env.activated?.(this);
+        void this.run(() => this.fire('Form', 'Activate'));
+      });
+      this.env.activated?.(this);
+      const mode = this.opts.windowMode;
+      if (mode === 'dialog') {
+        // modal: a veil over the other windows of the MDI area until the form is closed or hidden
+        this.veil = h('div', { class: 'vfr-veil' });
+        this.env.mdiHost.append(this.veil);
+        this.win.el.classList.add('vfr-dialog');
+      }
+      if (mode === 'hidden') this.setVisible(false);
     }
     if (this.view === 'datasheet') { this.buildDatasheet(); return; }
     const head = section(this.def, 'formHeader'), foot = section(this.def, 'formFooter');
@@ -970,7 +996,86 @@ export class FormRuntime {
     el.focus();
   }
 
-  focusForm(): void { this.win?.activate(); this.focusFirst(); }
+  focusForm(): void { if (!this.shown) this.setVisible(true); this.win?.activate(); this.focusFirst(); }
+
+  // -- visibility, dialogs -------------------------------------------------------------------------------------------
+
+  get visible(): boolean { return this.shown && !this.closed; }
+
+  /** Me.Visible: hiding a dialog form lets the code that opened it go on (it can still read the form's values). */
+  setVisible(v: boolean): void {
+    if (v === this.shown || this.closed) return;
+    this.shown = v;
+    if (this.win) this.win.el.style.display = v ? '' : 'none';
+    else if (this.root) this.root.style.display = v ? '' : 'none';
+    if (this.veil) this.veil.style.display = v ? '' : 'none';
+    if (v) this.win?.activate();
+    else this.releaseWaiters();
+  }
+
+  /** Resolves when the form is hidden or closed. */
+  whenHiddenOrClosed(): Promise<void> {
+    if (!this.visible) return Promise.resolve();
+    return new Promise(r => this.hideWaiters.push(r));
+  }
+
+  private releaseWaiters(): void {
+    for (const w of this.hideWaiters.splice(0)) w();
+  }
+
+  get isDialog(): boolean { return this.opts.windowMode === 'dialog'; }
+
+  // -- DoCmd ---------------------------------------------------------------------------------------------------------
+
+  /** DoCmd.GoToRecord: acPrevious 0, acNext 1, acFirst 2, acLast 3, acGoTo 4, acNewRec 5. Error 2105 when it cannot. */
+  async goToRecord(kind: number, offset: number): Promise<void> {
+    const cant = () => new Error('2105|You can\'t go to the specified record.');
+    if (!this.data) throw cant();
+    const count = this.data.count;
+    let to: number;
+    switch (kind) {
+      case 0: to = this.cur - offset; break;
+      case 1: to = this.cur + offset; break;
+      case 2: to = 0; break;
+      case 3: to = Math.max(0, count - 1); break;
+      case 4: to = offset - 1; break;
+      case 5: if (!this.canAdd) throw cant(); to = this.newRow; break;
+      default: throw new Error('2498|An expression you entered is the wrong data type for one of the arguments.');
+    }
+    if (to < 0 || to >= this.rowCount) throw cant();
+    if (!(await this.goTo(to)) && this.cur !== to) throw cant();
+  }
+
+  /**
+   * DoCmd.FindRecord (basic): the first record from the top (or after the current one) whose field matches. `match`:
+   * acAnywhere 0, acEntire 1, acStart 2. Searches the active control's field, or every field.
+   */
+  async findRecord(what: string, match: number, matchCase: boolean, onlyCurrent: boolean, fromTop: boolean): Promise<boolean> {
+    const data = this.data;
+    if (!data) return false;
+    await data.load(0, data.count);
+    const field = onlyCurrent && this.activeCtl?.field ? data.fields.indexOf(this.activeCtl.field) : -1;
+    const norm = (s: string) => (matchCase ? s : s.toLowerCase());
+    const w = norm(what);
+    const hit = (v: DbValue) => {
+      if (v === null || typeof v === 'object') return false;
+      const s = norm(String(v));
+      return match === 0 ? s.includes(w) : match === 2 ? s.startsWith(w) : s === w;
+    };
+    for (let i = fromTop ? 0 : this.cur + 1; i < data.count; i++) {
+      const row = data.row(i);
+      if (!row) continue;
+      if (field >= 0 ? hit(row[field]) : row.some(hit)) { await this.goTo(i); return true; }
+    }
+    return false;
+  }
+
+  /** DoCmd.ApplyFilter / ShowAllRecords. */
+  async applyFilter(where: string | null): Promise<void> {
+    if (where === null) this.props.FilterOn = false;
+    else { this.props.Filter = where; this.props.FilterOn = true; }
+    await this.requery();
+  }
 
   // -- records -------------------------------------------------------------------------------------------------------
 
@@ -1251,7 +1356,9 @@ export class FormRuntime {
     this.closed = true;
     if (this.win) { this.win.onClose = undefined; this.win.close(); }
     else this.root?.remove();
+    this.veil?.remove();
     this.env.closed(this);
+    this.releaseWaiters();
     return true;
   }
 
@@ -1276,6 +1383,8 @@ export class FormRuntime {
     this.closed = true;
     for (const child of this.children.values()) child.dispose();
     if (this.win) { this.win.onClose = undefined; this.win.close(); } else this.root?.remove();
+    this.veil?.remove();
+    this.releaseWaiters();
   }
 }
 

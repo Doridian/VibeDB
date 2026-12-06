@@ -1,11 +1,11 @@
-// The run session of a VibeDB program: VibeBasic's RunSession plus the database application's global objects.
-// For now that is CurrentDb (a DAO Database on the open .vdb). DoCmd, Application, Forms! and the domain functions follow
-// in phase 7.
+// The run session of a VibeDB program: VibeBasic's RunSession plus the database application's global objects: CurrentDb
+// (DAO with Jet SQL, TableDefs, QueryDefs, Relations), DoCmd, Forms, Screen, Application, CurrentProject, the open forms,
+// and the hidden builtins module (Nz, DLookup and the other domain aggregates, SysCmd) with the classic constants.
 
 import type { VBObject } from '@vb/lang/host';
 import { VBRuntimeError } from '@vb/lang/errors';
 import { DbConnection, type DbSession } from '@vb/run/data/dbSession';
-import { DatabaseObject } from '@vb/run/data/dbObjects';
+import { RecordsetObject } from '@vb/run/data/recordset';
 import type { FormHost } from '@vb/run/formHost';
 import { RunSession, type SessionCallbacks } from '@vb/run/session';
 import type { Project } from '@vb/model/types';
@@ -17,6 +17,11 @@ import type { SchemaStore } from '../schema/schemaStore';
 import { parseForm, type FormDef } from '../forms/formModel';
 import { FormRuntime, type FormEnv, type OpenFormOptions } from '../forms/run/formRuntime';
 import { CALC_PREFIX, type PreparedModule } from '../forms/run/formModule';
+import { DaoDatabase, type JetContext } from './dao';
+import { builtinsModule, HOST_OBJECT } from './builtins';
+import {
+  ApplicationObject, CurrentProjectObject, DoCmdObject, FormsObject, HostObject, ScreenObject, type AccessApp, type ShellHooks,
+} from './accessObjects';
 
 /** The database a program runs against. */
 export interface AccessContext {
@@ -26,6 +31,10 @@ export interface AccessContext {
   dbName: string;
   /** Forms in Form view (absent: the program cannot open forms). */
   forms?: FormsContext;
+  /** What the main window does for the program (OpenTable, OpenQuery results, Quit). */
+  shell?: ShellHooks;
+  /** Run this Immediate window line when the program starts (instead of a procedure or form); `done` gets its output. */
+  immediate?: { line: string; done(result: string): void };
 }
 
 /** What the session needs to open the database's forms. */
@@ -63,15 +72,53 @@ class LazyConnection extends DbConnection {
   override async transaction(op: 'begin' | 'commit' | 'rollback') { return (await this.conn()).transaction(op); }
 }
 
-export class AccessSession extends RunSession {
-  private currentDbObj: DatabaseObject | null = null;
+/** The project with the hidden builtins module (Nz, DLookup ..., unless the database's modules define them). */
+function withBuiltins(p: Project): Project {
+  const b = builtinsModule(p.modules);
+  return b ? { ...p, modules: [...p.modules.filter(m => m.id !== b.id), b] } : p;
+}
+
+export class AccessSession extends RunSession implements AccessApp {
+  private currentDbObj: DaoDatabase | null = null;
+  private conn: LazyConnection | null = null;
   /** The open forms (main forms; subforms belong to theirs). */
   readonly openForms: FormRuntime[] = [];
   /** The form instance whose code runs, by lower-case module name (`Me`). */
   private running = new Map<string, FormRuntime[]>();
+  /** Every form whose code runs now, innermost last (DoCmd acts on it). */
+  private runStack: FormRuntime[] = [];
+  private lastActive: FormRuntime | null = null;
+  /** DoCmd.SetWarnings. */
+  warnings = true;
+  private readonly moduleList: string[];
+  private globals = new Map<string, VBObject>();
 
   constructor(project: Project, formHost: FormHost, cb: SessionCallbacks, readonly ctx: AccessContext) {
-    super(project, formHost, cb, 'ide');
+    super(withBuiltins(project), formHost, cb, 'ide');
+    this.moduleList = project.modules.filter(m => m.kind !== 'class').map(m => m.name);
+  }
+
+  get dbPath(): string { return this.ctx.dbPath; }
+  get mdiHost(): HTMLElement | null { return this.ctx.forms?.mdiHost ?? null; }
+  get shell(): ShellHooks | null { return this.ctx.shell ?? null; }
+
+  /** The global object `name` of the database application (DoCmd, Forms, Screen, Application ...), or undefined. */
+  private global(name: string): VBObject | undefined {
+    const l = name.toLowerCase();
+    const made = this.globals.get(l);
+    if (made) return made;
+    let o: VBObject | undefined;
+    switch (l) {
+      case 'currentdb': return this.currentDb();
+      case 'docmd': o = new DoCmdObject(this); break;
+      case 'forms': o = new FormsObject(this); break;
+      case 'screen': o = new ScreenObject(this); break;
+      case 'currentproject': o = new CurrentProjectObject(this); break;
+      case 'application': o = new ApplicationObject(this, n => this.global(n)); break;
+      case HOST_OBJECT.toLowerCase(): o = new HostObject(this); break;
+    }
+    if (o) this.globals.set(l, o);
+    return o;
   }
 
   override resolveName(moduleName: string, name: string): VBObject | undefined {
@@ -81,13 +128,10 @@ export class AccessSession extends RunSession {
       const c = form.ctl(name);
       if (c) return c.obj;
     }
-    const own = super.resolveName(moduleName, name);
-    if (own) return own;
-    switch (name.toLowerCase()) {
-      case 'currentdb': return this.currentDb();
-    }
-    return undefined;
+    return this.global(name) ?? super.resolveName(moduleName, name);
   }
+
+  vbScreen(): VBObject | undefined { return super.resolveName('', 'Screen'); }
 
   /** The instance a form module's code runs for: the one whose event runs, else the newest open one. */
   private formOfModule(moduleName: string): FormRuntime | undefined {
@@ -101,6 +145,29 @@ export class AccessSession extends RunSession {
   /** Every open form, subforms too (in the order they opened). */
   private allOpen: FormRuntime[] = [];
 
+  currentForm(): FormRuntime | undefined {
+    for (let i = this.runStack.length - 1; i >= 0; i--) {
+      let f: FormRuntime | null = this.runStack[i];
+      while (f?.parent) f = f.parent;   // DoCmd acts on the main form of a subform's code
+      if (f && !f.isClosed) return f;
+    }
+    return this.screenForm();
+  }
+
+  screenForm(): FormRuntime | undefined {
+    const a = this.lastActive;
+    if (a && !a.isClosed && a.visible && this.openForms.includes(a)) return a;
+    for (let i = this.openForms.length - 1; i >= 0; i--) if (this.openForms[i].visible) return this.openForms[i];
+    return undefined;
+  }
+
+  async formNames(): Promise<string[]> {
+    const vdb = this.ctx.forms?.vdb;
+    return vdb ? (await vdb.objects('form')).map(o => o.name) : [];
+  }
+
+  moduleNames(): string[] { return this.moduleList; }
+
   /** Opens a form of the database in Form view. Resolves when it is open (Form_Open may cancel: then null). */
   async openForm(name: string, opts?: OpenFormOptions): Promise<FormRuntime | null> {
     const fc = this.ctx.forms;
@@ -109,7 +176,7 @@ export class AccessSession extends RunSession {
     if (existing) { existing.focusForm(); return existing; }
     const def = await this.loadForm(name);
     if (!def) throw new VBRuntimeError(2102, `The form name '${name}' is misspelled or refers to a form that doesn't exist.`);
-    const rt = new FormRuntime(name, def, this.formEnv(fc));
+    const rt = new FormRuntime(name, def, this.formEnv(fc), null, null, opts ?? {});
     this.openForms.push(rt);
     let ok = false;
     try {
@@ -125,38 +192,44 @@ export class AccessSession extends RunSession {
     return o ? parseForm(o.data) : null;
   }
 
+  /** Runs `fn` with `rt` as the form whose code runs (Me, DoCmd's default form). */
+  private async asForm<T>(rt: FormRuntime, fn: () => Promise<T>): Promise<T> {
+    const l = rt.moduleName.toLowerCase();
+    const stack = this.running.get(l) ?? [];
+    this.running.set(l, stack);
+    stack.push(rt);
+    this.runStack.push(rt);
+    try { return await fn(); } finally {
+      stack.splice(stack.lastIndexOf(rt), 1);
+      this.runStack.splice(this.runStack.lastIndexOf(rt), 1);
+    }
+  }
+
   private formEnv(fc: FormsContext): FormEnv {
     return {
       vdb: fc.vdb, schema: fc.schema, queries: fc.queries, mdiHost: fc.mdiHost,
-      fire: async (rt, proc, args: VBRef[]) => {
-        const l = rt.moduleName.toLowerCase();
-        const stack = this.running.get(l) ?? [];
-        this.running.set(l, stack);
-        stack.push(rt);
-        try { await this.fire(rt.moduleName, proc, args); } finally { stack.splice(stack.lastIndexOf(rt), 1); }
-      },
+      fire: (rt, proc, args: VBRef[]) => this.asForm(rt, () => this.fire(rt.moduleName, proc, args)),
       hasProc: (rt, proc) => !this.ended && this.program.hasProcedure(rt.moduleName, proc),
       call: async (rt, fn): Promise<VBValue> => {
         const calc = rt.calcModuleName;
         if (this.ended || !calc || this.program.hasPublicMember(calc, fn) !== 'proc') return '#Name?';
-        const l = rt.moduleName.toLowerCase();
-        const stack = this.running.get(l) ?? [];
-        this.running.set(l, stack);
-        stack.push(rt);
-        try { return await this.program.callPublic(calc, fn, []); } finally { stack.splice(stack.lastIndexOf(rt), 1); }
+        return this.asForm(rt, () => this.program.callPublic(calc, fn, []));
       },
       msgBox: (prompt, buttons, title) => this.msgBox(prompt, buttons, title),
-      openRecordset: sql => Promise.resolve(this.currentDb().callMethod('OpenRecordset', [sql])) as Promise<VBObject>,
+      // Me.RecordsetClone: SQLite SQL made by the form runtime (not Jet)
+      openRecordset: sql => RecordsetObject.open(this.connection(), sql, { flavor: 'dao' }),
       loadForm: name => this.loadForm(name),
       prepared: name => fc.prepared.get(name.toLowerCase()),
       closed: rt => {
         const i = this.openForms.indexOf(rt);
         if (i >= 0) this.openForms.splice(i, 1);
+        if (this.lastActive === rt) this.lastActive = null;
         this.formGone(rt);
       },
       opened: rt => { this.allOpen.push(rt); },
       error: e => fc.error(e),
       offset: () => this.openForms.length,
+      activated: rt => { if (!rt.parent) this.lastActive = rt; },
     };
   }
 
@@ -173,6 +246,14 @@ export class AccessSession extends RunSession {
   protected override keepsRunning(): boolean { return this.openForms.length > 0; }
 
   override async start(): Promise<void> {
+    const imm = this.ctx.immediate;
+    if (imm) {
+      let out = '';
+      try { out = await this.immediate(imm.line); } catch (e) { out = `Error: ${e instanceof Error ? e.message : String(e)}`; }
+      imm.done(out);
+      this.maybeEnd();
+      return;
+    }
     const sf = this.ctx.forms?.startForm;
     if (!sf) return super.start();
     try {
@@ -189,15 +270,26 @@ export class AccessSession extends RunSession {
     super.onEnd();
   }
 
-  /** CurrentDb: one Database object per run, on the data controls' shared connection to the .vdb file. */
-  currentDb(): DatabaseObject {
-    if (!this.currentDbObj) {
+  /** The program's connection to the .vdb file (the data controls' shared one), opened on first use. */
+  private connection(): LazyConnection {
+    if (!this.conn) {
       const db = this.db();
       // db_open turns foreign keys on, so the program's changes keep the enforced relationships
-      this.currentDbObj = new DatabaseObject(new LazyConnection(() => db.connect(this.ctx.dbPath), this.ctx.dbPath, db), this.ctx.dbName);
+      this.conn = new LazyConnection(() => db.connect(this.ctx.dbPath), this.ctx.dbPath, db);
     }
-    return this.currentDbObj;
+    return this.conn;
   }
+
+  jet(): JetContext {
+    const f = this.ctx.forms;
+    return { conn: this.connection(), ...(f ? { vdb: f.vdb, schema: f.schema, queries: f.queries } : {}) };
+  }
+
+  /** CurrentDb: one Database object per run. */
+  currentDb(): DaoDatabase {
+    return this.currentDbObj ??= new DaoDatabase(this.jet(), this.ctx.dbName);
+  }
+  currentDbObject(): VBObject { return this.currentDb(); }
 
   /** Runs one procedure of a standard module (the Run Sub command); the program ends when it returns and no form is open. */
   async runProcedure(moduleName: string, proc: string): Promise<void> {
