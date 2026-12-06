@@ -64,10 +64,12 @@ export class Toolbox extends Palette {
   locked = false;
   private readonly buttons = new Map<Tool, HTMLButtonElement>();
 
-  constructor(host: HTMLElement, x: number, y: number) {
+  /** `titles`: other tooltips for some tools (Report Design: Subreport). */
+  constructor(host: HTMLElement, x: number, y: number, titles?: Partial<Record<Tool, string>>) {
     super(host, 'Toolbox', 'fd-toolbox', x, y);
     for (const t of TOOLS) {
-      const b = h('button', { type: 'button', class: 'fd-tool', title: t.title, 'aria-label': t.title, dataset: { tool: t.tool } }) as HTMLButtonElement;
+      const title = titles?.[t.tool] ?? t.title;
+      const b = h('button', { type: 'button', class: 'fd-tool', title, 'aria-label': title, dataset: { tool: t.tool } }) as HTMLButtonElement;
       b.innerHTML = t.icon;
       b.addEventListener('click', () => this.pick(t.tool, false));
       b.addEventListener('dblclick', () => this.pick(t.tool, true));
@@ -197,6 +199,9 @@ export interface SheetHooks {
   /** The ... button of an expression, record source or colour property: the builder or dialog (writes the value itself). */
   buildProp(d: PropDef): void;
   refuse(message: string): Promise<void>;
+  /** The property definitions and reading for the design (default: the form's). */
+  defs?(def: FormDef, t: Target): PropDef[];
+  read?(def: FormDef, t: Target, d: PropDef): string;
 }
 
 interface Row { def: PropDef; set(text: string): void; input: HTMLInputElement }
@@ -236,12 +241,12 @@ export class PropertySheet extends Palette {
     this.objCombo.setValue(objs.find(o => o.key === this.hooks.currentObject())?.label ?? '');
     for (const el of this.tabStrip.children) (el as HTMLElement).classList.toggle('selected', (el as HTMLElement).dataset.tab === this.tab);
     const def = this.hooks.form(), target = this.hooks.target();
-    const defs = onTab(propDefs(def, target), this.tab);
+    const defs = onTab((this.hooks.defs ?? propDefs)(def, target), this.tab);
     const sig = `${JSON.stringify(target)}|${this.tab}|${defs.map(d => d.name).join(',')}`;
     if (force || sig !== this.signature) this.build(defs);
     this.signature = sig;
     const focused = this.el.ownerDocument.activeElement;
-    for (const r of this.rows) if (r.input !== focused) r.set(readProp(def, target, r.def));
+    for (const r of this.rows) if (r.input !== focused) r.set((this.hooks.read ?? readProp)(def, target, r.def));
   }
 
   private build(defs: PropDef[]): void {
@@ -254,7 +259,7 @@ export class PropertySheet extends Palette {
     const commit = async (text: string) => {
       const problem = await this.hooks.write(d, text);
       if (problem) {
-        set(readProp(this.hooks.form(), this.hooks.target(), d));
+        set((this.hooks.read ?? readProp)(this.hooks.form(), this.hooks.target(), d));
         await this.hooks.refuse(problem);
       }
     };
