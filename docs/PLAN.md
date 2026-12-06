@@ -66,7 +66,7 @@ The **Before** column is the first estimate; **Now** is after the research.
 | 8 | Reports | Bands, grouping and sorting, Can Grow/Shrink, Keep Together, `[Page] of [Pages]`, Report Wizard; reuses the print pipeline and preview; PDF export | 16–24 | 14–20 |
 | 9 | Startup and switchboard | Startup form and options, a switchboard generator that writes VBA (no macro language) | 6–10 | 2–4 |
 | 10 | Import and export | CSV/text both ways, `.mdb`/`.accdb` tables and queries via `mdb-reader`, export to plain SQLite | 8–14 | 6–10 |
-| 11 | AI | Reusing VibeBasic's `ai_chat` and SSE: a "describe your database" wizard, natural language to query | 6–10 | 6–10 |
+| 11 | AI | Reusing VibeBasic's `ai_chat` and SSE: a "describe your database" wizard, natural language to query (done) | 6–10 | 6–10 |
 | 12 | Packaging and polish | A runtime-only build (open), installers and release workflow (done), original sample database, docs, CI | 8–12 | 8–12 |
 | | Upstream and integration buffer | Tag bumps, upstream PRs | 25–35 | 20–30 |
 | | **Total** | | **180–275** | **150–230** |

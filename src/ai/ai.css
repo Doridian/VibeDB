@@ -1,0 +1,20 @@
+.vdb-ai-progress { min-width: 420px; }
+.vdb-ai-detail, .vdb-ai-dim { color: #606060; }
+.vdb-ai-detail { margin: 4px 0 6px; }
+.vdb-ai-stream { height: 120px; margin: 0; padding: 4px; overflow: auto; background: #fff; border: 2px inset #808080; font: 11px monospace; white-space: pre-wrap; }
+.vdb-ai-describe { min-width: 420px; }
+.vdb-ai-prompt { display: block; box-sizing: border-box; width: 100%; margin-top: 8px; resize: vertical; font: inherit; }
+.vdb-ai-reviewbox { display: flex; flex-direction: column; width: 620px; height: 440px; min-width: 100%; min-height: 0; }
+.vdb-ai-intro { margin-bottom: 6px; }
+.vdb-ai-review { flex: 1; min-height: 0; overflow: auto; background: #fff; border: 2px inset #808080; padding: 4px 6px; }
+.vdb-ai-head { font-weight: bold; margin: 8px 0 3px; }
+.vdb-ai-table { margin: 2px 0; }
+.vdb-ai-table summary { cursor: default; padding: 1px 0; }
+.vdb-ai-fields { margin: 2px 0 4px 22px; }
+.vdb-ai-frow, .vdb-ai-row { display: flex; align-items: center; gap: 6px; padding: 1px 0; }
+.vdb-ai-name { width: 150px; }
+.vdb-ai-type { width: 100px; }
+.vdb-ai-problems { margin-bottom: 4px; padding: 3px; background: #ffffe1; border: 1px solid #808080; }
+.vdb-ai-problems ul { margin: 3px 0 0 18px; padding: 0; }
+.vdb-ai-toggle { width: 16px; height: 16px; padding: 0; line-height: 10px; font-size: 11px; min-width: 0; }
+.vdb-ai-check { display: inline-flex; align-items: center; }

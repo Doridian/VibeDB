@@ -6,6 +6,7 @@ import { watchFontScale } from '@vb/ui98/fontScale';
 import { vdbApiOver } from '../backend/vdbApi';
 import { VdbFile } from '../db/vdbFile';
 import { createVibeTraders } from '../demo/vibeTraders';
+import { createFakeAiBackend } from '../ai/fakeAi';
 import { Shell } from '../shell/shell';
 import { createDevBackend } from './devBackend';
 import { SqlJsDb, SqlJsStore } from './sqljsDb';
@@ -59,7 +60,9 @@ async function createDemo(api: ReturnType<typeof vdbApiOver>): Promise<void> {
 async function main(): Promise<void> {
   const SQL = await loadSqlJs();
   await SqlJsStore.init(SQL);
-  const backend = createDevBackend();
+  const real = createDevBackend();
+  // dev.html?fakeai: canned AI answers instead of a server (no network)
+  const backend = new URLSearchParams(location.search).has('fakeai') ? createFakeAiBackend(real, undefined, 10).backend : real;
   const api = vdbApiOver(new SqlJsDb());
   await applyPlatform(backend);
   if (new URLSearchParams(location.search).has('sample')) await createSample(api);

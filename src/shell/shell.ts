@@ -36,6 +36,7 @@ import { exportSelected, importExternalData, type Changed, type ImportExportCont
 import { askStartup } from '../startup/startupDialog';
 import { DEFAULT_STARTUP, loadStartup, saveStartup, type StartupOptions } from '../startup/startupOptions';
 import { switchboardManager } from '../startup/switchboardManager';
+import { AiFeatures } from '../ai/aiFeatures';
 import './shell.css';
 
 const VDB_FILTER = [{ name: 'VibeDB Database', extensions: ['vdb'] }];
@@ -80,6 +81,7 @@ export class Shell {
   private startup: StartupOptions | null = null;
   /** Shift is held (seen on the last key or mouse event): opening a database then skips its startup options. */
   private shiftDown = false;
+  private aiFeatures: AiFeatures | null = null;
 
   constructor(root: HTMLElement, private readonly backend: Backend, private readonly vdbApi: VdbApi) {
     this.doc = root.ownerDocument;
@@ -155,6 +157,16 @@ export class Shell {
     this.refreshUi();
   }
 
+  /** The AI features (src/ai), made on first use. */
+  private get ai(): AiFeatures {
+    return this.aiFeatures ??= new AiFeatures({
+      doc: this.doc, backend: this.backend, vdbApi: this.vdbApi, ide: this.workspace.ide,
+      stores: () => (this.vdb && this.schema && this.queries ? { vdb: this.vdb, schema: this.schema, queries: this.queries } : null),
+      pickNewPath: () => this.backend.showSaveDialog(VDB_FILTER, 'File New Database', '', 'db1.vdb'),
+      closeDatabase: () => this.closeDatabase(), openPath: p => this.openPath(p), showError: e => this.showError(e),
+    });
+  }
+
   private buildMenus(): MenuDef[] {
     const hasDb = () => !!this.vdb;
     const recentItems = (): MenuItem[] => this.recent.list().map((p, i) => ({
@@ -164,6 +176,7 @@ export class Shell {
       label: '&File',
       items: [
         { label: '&New Database...', shortcut: 'Ctrl+N', action: () => void this.newDatabase() },
+        { label: 'New Database from &Description...', action: () => void this.ai.describeDatabase().catch(e => this.showError(e)) },
         { label: '&Open Database...', shortcut: 'Ctrl+O', action: () => void this.openDatabase() },
         { label: '&Close', action: () => void this.closeDatabase(), enabled: hasDb },
         { separator: true, label: '' },
@@ -216,6 +229,9 @@ export class Shell {
           ] },
           { separator: true, label: '' },
           { label: 'Start&up...', action: () => void this.startupDialog(), enabled: hasDb },
+          { separator: true, label: '' },
+          { label: 'Ask AI About &Code...', action: () => void this.ai.askAboutCode().catch(e => this.showError(e)), enabled: hasDb },
+          { label: 'A&I Settings...', action: () => void this.ai.openSettings().catch(e => this.showError(e)) },
         ],
       },
       ...this.workspace.debugMenus(),
@@ -558,6 +574,7 @@ export class Shell {
       const entry = { name: name ?? '', design: null as unknown as QueryDesign };
       entry.design = await openQueryDesign({
         mdiHost: this.layout.mdiHost, api: this.queries, relationships: () => rels.list(), name,
+        ask: () => this.ai.askForSql(),
         offset: this.tableWindows.size + this.designWindows.size + this.queryDesigns.size,
         run: (sql, n) => this.runSql(sql, n ?? 'Query1'),
         onSaved: saved => { entry.name = saved; this.showDatabaseWindowCategory('query'); },
@@ -585,6 +602,7 @@ export class Shell {
       const entry = { name: '', design: null as unknown as QueryDesign };
       openQueryDesign({
         mdiHost: this.layout.mdiHost, api: this.queries!, relationships: () => rels.list(), name: null,
+        ask: () => this.ai.askForSql(),
         offset: this.tableWindows.size + this.designWindows.size + this.queryDesigns.size,
         run: (q, n) => this.runSql(q, n ?? 'Query1'),
         onSaved: () => {},
