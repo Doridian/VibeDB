@@ -566,7 +566,7 @@ export class DatasheetGrid {
     try {
       await this.data.remove(sel.from, to + 1);
     } catch (e) {
-      await this.message(this.data.errorText(e));
+      await this.message(this.data.errorText(e, true));
     }
     await this.reset(sel.from);
   }
