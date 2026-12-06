@@ -48,6 +48,8 @@ export interface FormsContext {
   prepared: Map<string, PreparedModule>;
   /** The form to open when the program starts (Form view from the Database Window). */
   startForm?: { name: string; opts?: OpenFormOptions };
+  /** Database startup: run the AutoExec procedure of a standard module (after the start form opened). */
+  autoExec?: boolean;
   /** Something the user should see (a form that cannot open). */
   error(e: unknown): void;
 }
@@ -261,10 +263,11 @@ export class AccessSession extends RunSession implements AccessApp {
       this.maybeEnd();
       return;
     }
-    const sf = this.ctx.forms?.startForm;
-    if (!sf) return super.start();
+    const sf = this.ctx.forms?.startForm, auto = this.ctx.forms?.autoExec;
+    if (!sf && !auto) return super.start();
     try {
-      await this.openForm(sf.name, sf.opts);
+      if (sf) await this.openForm(sf.name, sf.opts);
+      if (auto) await this.runAutoExec();
     } catch (e) {
       this.ctx.forms?.error(e);
     }
@@ -297,6 +300,28 @@ export class AccessSession extends RunSession implements AccessApp {
     return this.currentDbObj ??= new DaoDatabase(this.jet(), this.ctx.dbName);
   }
   currentDbObject(): VBObject { return this.currentDb(); }
+
+  /** The standard module with a Public Sub or Function AutoExec, if any. */
+  private autoExecModule(): string | undefined {
+    return this.moduleList.find(m => this.program.hasPublicMember(m, 'AutoExec') === 'proc');
+  }
+
+  /** AutoExec: runs after the startup form is open (errors show like any program's). */
+  private async runAutoExec(): Promise<void> {
+    const m = this.autoExecModule();
+    if (m) await this.program.callPublic(m, 'AutoExec', []);
+  }
+
+  /** Application.Run: a Public Sub or Function of a standard module by name (`Name` or `Module.Name`). */
+  async runProcedureByName(name: string, args: VBValue[]): Promise<VBValue> {
+    const dot = name.indexOf('.');
+    const only = dot > 0 ? this.moduleList.find(m => m.toLowerCase() === name.slice(0, dot).toLowerCase()) : undefined;
+    const proc = only ? name.slice(dot + 1) : name;
+    for (const m of only ? [only] : this.moduleList) {
+      if (this.program.hasPublicMember(m, proc) === 'proc') return this.program.callPublic(m, proc, args);
+    }
+    throw new VBRuntimeError(2517, `VibeDB can't find the procedure '${name}'.`);
+  }
 
   /** Runs one procedure of a standard module (the Run Sub command); the program ends when it returns and no form is open. */
   async runProcedure(moduleName: string, proc: string): Promise<void> {

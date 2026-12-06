@@ -1,0 +1,14 @@
+@import '../importExport/importExport.css';
+
+/* Startup dialog and Switchboard Manager (they borrow the .ie import/export dialog look). */
+.su .su-label { min-width: 120px; }
+.sw-pages, .sw-items { flex: 1; min-height: 0; overflow: auto; background: #fff; box-shadow: var(--w98-sunken); padding: 1px; }
+.sw-row { padding: 0 4px; line-height: 17px; white-space: nowrap; cursor: default; }
+.sw-row.on { background: #000080; color: #fff; }
+.sw-row.off { color: #808080; }
+.sw-cols { display: flex; gap: 8px; flex: 1; min-height: 0; }
+.sw-col { display: flex; flex-direction: column; gap: 4px; flex: 1; min-height: 0; }
+.sw-side { display: flex; flex-direction: column; gap: 6px; }
+.sw-side button { min-width: 84px; }
+.sw-edit .ie-label { min-width: 90px; }
+.sw-edit .cb98.wide { width: 260px; }

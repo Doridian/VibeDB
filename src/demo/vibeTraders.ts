@@ -12,6 +12,7 @@ import { QueryStore } from '../query/queryStore';
 import { newField, type FieldDef, type TableDef } from '../schema/types';
 import { createVibeTradersForms } from './vibeTradersForms';
 import { createVibeTradersReports } from './vibeTradersReports';
+import { DEFAULT_STARTUP, saveStartup } from '../startup/startupOptions';
 
 // -- random -------------------------------------------------------------------------------------------------------------
 
@@ -478,4 +479,6 @@ export async function createVibeTraders(vdb: VdbFile): Promise<void> {
   await vdb.saveObject('module', 'Utility Functions', UTILITY_FUNCTIONS);
   await createVibeTradersForms(vdb);
   await createVibeTradersReports(vdb);
+  // startup: the Main Menu opens with the database and the window is titled after the company (Tools > Startup...)
+  await saveStartup(vdb, { ...DEFAULT_STARTUP, appTitle: 'Vibe Traders', displayForm: 'Main Menu' });
 }

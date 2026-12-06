@@ -33,6 +33,9 @@ import { FormDesigns } from '../forms/design/formShell';
 import { FD_ICONS } from '../forms/design/formIcons';
 import { ReportShell, type ReportView } from '../reports/reportShell';
 import { exportSelected, importExternalData, type Changed, type ImportExportContext } from '../importExport';
+import { askStartup } from '../startup/startupDialog';
+import { DEFAULT_STARTUP, loadStartup, saveStartup, type StartupOptions } from '../startup/startupOptions';
+import { switchboardManager } from '../startup/switchboardManager';
 import './shell.css';
 
 const VDB_FILTER = [{ name: 'VibeDB Database', extensions: ['vdb'] }];
@@ -73,6 +76,10 @@ export class Shell {
   private recent = new RecentFiles();
   private wasRunning = false;
   private readonly doc: Document;
+  /** The startup options in force for the open database (null: none open). Defaults when Shift bypassed them. */
+  private startup: StartupOptions | null = null;
+  /** Shift is held (seen on the last key or mouse event): opening a database then skips its startup options. */
+  private shiftDown = false;
 
   constructor(root: HTMLElement, private readonly backend: Backend, private readonly vdbApi: VdbApi) {
     this.doc = root.ownerDocument;
@@ -93,6 +100,7 @@ export class Shell {
         askParameter: name => askParameter(this.doc, name),
         dataChanged: () => { for (const d of this.tableWindows.values()) void d.refresh().catch(e => this.showError(e)); },
         quit: () => void this.exit(),
+        showDatabaseWindow: () => this.showDatabaseWindow(),
       },
     });
     this.forms = new FormDesigns({
@@ -122,11 +130,18 @@ export class Shell {
     this.menubar = createMenubar(this.layout.menubarHost, this.menus);
     const win = this.doc.defaultView ?? window;
     bindShortcuts(this.menus, win);
+    for (const t of ['keydown', 'keyup', 'mousedown', 'click'] as const) {
+      win.addEventListener(t, e => { this.shiftDown = (e as KeyboardEvent | MouseEvent).shiftKey; }, true);
+    }
+    // Startup: "Allow Default Shortcut Menus" off stops the right-click menus of datasheets and forms
+    this.layout.mdiHost.addEventListener('contextmenu', e => {
+      if (this.startup && !this.startup.allowShortcutMenus) { e.preventDefault(); e.stopPropagation(); }
+    }, true);
     this.toolbar = createToolbar(this.layout.toolbarHost, [
       { icon: ICONS.newItem, title: 'New Database (Ctrl+N)', action: () => void this.newDatabase() },
       { icon: ICONS.open, title: 'Open Database (Ctrl+O)', action: () => void this.openDatabase() },
       { separator: true },
-      { icon: ICONS.database, title: 'Database Window (F11)', action: () => this.showDatabaseWindow(), enabled: () => !!this.vdb },
+      { icon: ICONS.database, title: 'Database Window (F11)', action: () => this.showDatabaseWindow(), enabled: () => !!this.vdb && this.specialKeys() },
       { icon: ICONS.module, title: 'New Module', action: () => void this.create('module', 'design'), enabled: () => !!this.vdb },
       { icon: REL_ICONS.window, title: 'Relationships', action: () => void this.showRelationships(), enabled: () => !!this.vdb },
       { icon: FD_ICONS.autoForm, title: 'AutoForm', action: () => void this.autoForm(), enabled: () => !!this.vdb },
@@ -171,7 +186,7 @@ export class Shell {
         items: [
           { label: '&Database Objects', submenu: (['table', 'query', 'form', 'report', 'module'] as Category[]).map(c => ({
             label: `&${c === 'query' ? 'Queries' : `${c[0].toUpperCase()}${c.slice(1)}s`}`,
-            action: () => { this.showDatabaseWindow(); void this.dbWindow?.show(c); }, enabled: hasDb,
+            action: () => { this.showDatabaseWindow(); void this.dbWindow?.show(c); }, enabled: () => hasDb() && this.specialKeys(),
           })) },
           { label: '&Immediate Window', shortcut: 'Ctrl+G', action: () => { this.immediate.show(); this.immediate.focus(); } },
           ...this.workspace.debugViewItems(),
@@ -194,13 +209,20 @@ export class Shell {
       },
       {
         label: '&Tools',
-        items: [{ label: '&Relationships...', action: () => void this.showRelationships(), enabled: hasDb }],
+        items: [
+          { label: '&Relationships...', action: () => void this.showRelationships(), enabled: hasDb },
+          { label: 'Data&base Utilities', enabled: hasDb, submenu: [
+            { label: '&Switchboard Manager...', action: () => void this.switchboardManager(), enabled: hasDb },
+          ] },
+          { separator: true, label: '' },
+          { label: 'Start&up...', action: () => void this.startupDialog(), enabled: hasDb },
+        ],
       },
       ...this.workspace.debugMenus(),
       {
         label: '&Window',
         items: [
-          { label: '&Database Window', shortcut: 'F11', action: () => this.showDatabaseWindow(), enabled: hasDb },
+          { label: '&Database Window', shortcut: 'F11', action: () => this.showDatabaseWindow(), enabled: () => hasDb() && this.specialKeys() },
         ],
       },
       {
@@ -220,8 +242,8 @@ export class Shell {
     this.wasRunning = this.workspace?.running ?? false;
     this.menubar?.refresh();
     this.toolbar?.refresh();
-    const title = this.vdb ? `${APP} - ${this.vdb.name}` : APP;
-    this.doc.title = title;
+    const title = this.startup?.appTitle || (this.vdb ? `${APP} - ${this.vdb.name}` : APP);
+    if (this.doc.title !== title) this.setWindowTitle(title);
     if (this.status) this.status.textContent = ({ design: 'Ready', run: 'Running...', break: 'Break' } as const)[this.workspace.mode];
   }
 
@@ -270,7 +292,19 @@ export class Shell {
     if (path) await this.openPath(path);
   }
 
-  async openPath(path: string): Promise<void> {
+  /** The page's title, and the desktop window's. */
+  private setWindowTitle(title: string): void {
+    this.doc.title = title;
+    if (this.backend.kind !== 'tauri') return;
+    void import('@tauri-apps/api/window').then(m => m.getCurrentWindow().setTitle(title)).catch(() => {});
+  }
+
+  /**
+   * Opens a database and applies its startup options (title, Display Form, AutoExec, menus ...) unless Shift is held or
+   * `bypassStartup` is set: then it opens the plain way.
+   */
+  async openPath(path: string, opts: { bypassStartup?: boolean } = {}): Promise<void> {
+    const bypass = !!opts.bypassStartup || this.shiftDown;
     if (!(await this.closeDatabase())) return;
     let vdb: VdbFile;
     try {
@@ -298,6 +332,79 @@ export class Shell {
       error: e => void this.showError(e),
     });
     this.refreshUi();
+    await this.applyStartup(bypass);
+  }
+
+  // -- startup options --------------------------------------------------------------------------------------------
+
+  private specialKeys(): boolean { return !this.startup || this.startup.allowSpecialKeys; }
+
+  /** Applies the database's startup options (not when bypassed), then opens the Display Form and runs AutoExec. */
+  private async applyStartup(bypass: boolean): Promise<void> {
+    const vdb = this.vdb;
+    if (!vdb) return;
+    const o = bypass ? { ...DEFAULT_STARTUP } : await loadStartup(vdb);
+    if (this.vdb !== vdb) return;
+    this.startup = o;
+    this.applyChrome();
+    if (bypass) return;
+    try {
+      await this.workspace.runStartup(o.displayForm || null);
+    } catch (e) {
+      await this.showError(e);
+    }
+  }
+
+  /** The parts of the main window the startup options switch on and off. */
+  private applyChrome(): void {
+    const o = this.startup ?? DEFAULT_STARTUP;
+    this.layout.statusHost.style.display = o.showStatusBar ? '' : 'none';
+    this.layout.toolbarHost.style.display = o.allowBuiltInToolbars ? '' : 'none';
+    const design = new Set(['Insert', 'Tools', 'Run', 'Debug']);
+    this.layout.menubarHost.querySelectorAll<HTMLElement>('.mb98-top').forEach((el, i) => {
+      el.style.display = !o.allowFullMenus && design.has(this.menus[i]?.label.replace('&', '') ?? '') ? 'none' : '';
+    });
+    if (this.dbWindow) this.dbWindow.win.el.style.display = o.showDatabaseWindow ? '' : 'none';
+    this.menubar.refresh();
+    this.toolbar.refresh();
+    this.refreshUi();
+  }
+
+  /** Tools > Startup...: the options are kept in the file and apply the next time the database opens. */
+  private async startupDialog(): Promise<void> {
+    const vdb = this.vdb;
+    if (!vdb) return;
+    try {
+      const cur = await loadStartup(vdb);
+      const forms = (await vdb.objects('form')).map(f => f.name);
+      const next = await askStartup(this.doc, cur, forms);
+      if (next) await saveStartup(vdb, next);
+    } catch (e) {
+      await this.showError(e);
+    }
+  }
+
+  /** The Open Report command needs `openReport` on the shell (reports arrive with phase 8). */
+  private hasReports(): boolean {
+    return typeof (this as unknown as { openReport?: unknown }).openReport === 'function';
+  }
+
+  /** Tools > Database Utilities > Switchboard Manager. */
+  private async switchboardManager(): Promise<void> {
+    const vdb = this.vdb;
+    if (!vdb) return;
+    try {
+      const wrote = await switchboardManager(this.doc, {
+        vdb, reports: this.hasReports(),
+        forms: async () => (await vdb.objects('form')).map(f => f.name).filter(n => n.toLowerCase() !== 'switchboard'),
+        reportNames: async () => (await vdb.objects('report')).map(r => r.name),
+        startupForm: async () => (await loadStartup(vdb)).displayForm,
+        setStartupForm: async name => { await saveStartup(vdb, { ...(await loadStartup(vdb)), displayForm: name }); },
+      });
+      if (wrote) { this.showDatabaseWindowCategory('table'); this.showDatabaseWindowCategory('form'); }
+    } catch (e) {
+      await this.showError(e);
+    }
   }
 
   /** Closes the database and its windows; false when the user cancelled (a form design with unsaved changes asked). */
@@ -319,6 +426,8 @@ export class Shell {
     this.designWindows.clear();
     this.dbWindow?.dispose();
     this.dbWindow = null;
+    this.startup = null;
+    this.applyChrome();
     this.vdb = null;
     this.schema = null;
     this.queries = null;
@@ -327,8 +436,12 @@ export class Shell {
     return true;
   }
 
+  /** F11, Window > Database Window and DoCmd.SelectObject ..., True: also when the startup options hid it. */
   private showDatabaseWindow(): void {
-    this.dbWindow?.win.activate();
+    const w = this.dbWindow;
+    if (!w) return;
+    w.win.el.style.display = '';
+    w.win.activate();
   }
 
   private async exit(): Promise<void> {
