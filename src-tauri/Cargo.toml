@@ -38,7 +38,7 @@ arboard = { version = "3", default-features = false }
 
 # Printers, power status, drives, file attributes, processes and the raw command line on Windows.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
   "Wdk_System_SystemServices",
   "Win32_Foundation",
   "Win32_Graphics_Printing",
