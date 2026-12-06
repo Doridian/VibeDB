@@ -73,6 +73,7 @@ export class Shell {
   private menus: MenuDef[];
   private menubar: { refresh(): void };
   private toolbar: { refresh(): void };
+  private runPoll: ReturnType<typeof setInterval> | undefined;
   private status: HTMLElement;
   private recent = new RecentFiles();
   private wasRunning = false;
@@ -162,7 +163,7 @@ export class Shell {
       { icon: REL_ICONS.window, title: 'Relationships', action: () => void this.showRelationships(), enabled: () => !!this.vdb },
       { icon: FD_ICONS.autoForm, title: 'AutoForm', action: () => void this.autoForm(), enabled: () => !!this.vdb },
       { separator: true },
-      { icon: ICONS.run, title: 'Run Sub (F5)', action: () => void this.workspace.runSub(), enabled: () => !!this.vdb && this.workspace.mode !== 'run' },
+      { icon: ICONS.run, title: 'Run Sub (F5)', action: () => void this.workspace.runSub(), enabled: () => !!this.vdb && !this.workspace.executing },
       { icon: ICONS.stop, title: 'Reset', action: () => this.workspace.stop(), enabled: () => this.workspace.running },
       { icon: ICONS.immediate, title: 'Immediate Window (Ctrl+G)', action: () => { this.immediate.show(); this.immediate.focus(); } },
     ]);
@@ -274,7 +275,11 @@ export class Shell {
     this.toolbar?.refresh();
     const title = this.startup?.appTitle || (this.vdb ? `${APP} - ${this.vdb.name}` : APP);
     if (this.doc.title !== title) this.setWindowTitle(title);
-    if (this.status) this.status.textContent = ({ design: 'Ready', run: 'Running...', break: 'Break' } as const)[this.workspace.mode];
+    const mode = this.workspace.mode;
+    if (this.status) this.status.textContent = mode === 'break' ? 'Break' : mode === 'run' && this.workspace.executing ? 'Running...' : 'Ready';
+    // forms keep the program alive while idle: poll until it ends to follow it in and out of event code
+    if (mode === 'run' && !this.runPoll) this.runPoll = setInterval(() => this.refreshUi(), 150);
+    else if (mode !== 'run' && this.runPoll) { clearInterval(this.runPoll); this.runPoll = undefined; }
   }
 
   async showError(e: unknown): Promise<void> {

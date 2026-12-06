@@ -127,6 +127,13 @@ export class VbaWorkspace {
   /** A program is running or stopped in break mode. */
   get running(): boolean { return this.ide.mode !== 'design'; }
   get mode(): 'design' | 'run' | 'break' { return this.ide.mode; }
+  /** VBA code is executing right now (not idle between events of open forms, not paused in break mode). */
+  get executing(): boolean {
+    if (this.ide.mode !== 'run') return false;
+    const st = this.currentSession?.program.state;
+    // no session yet: the program is starting
+    return st === undefined || st === 'running';
+  }
   /** The running program (the Immediate window evaluates in it), or null. */
   get currentSession(): AccessSession | null { return this.run.session as AccessSession | null; }
   get database(): VdbFile | null { return this.vdb; }

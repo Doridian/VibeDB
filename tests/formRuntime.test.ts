@@ -407,3 +407,30 @@ End Sub
   ws.stop();
   await until(() => ws.mode === 'design', 'the end');
 });
+
+it('a continuous form shows each row\'s own calculated value, including the current row after moving', async () => {
+  const f = itemsForm('', [ctl('TextBox', 'Total', { ControlSource: '=[Price]*[Qty]', Format: 'Currency' })], { DefaultView: 'continuous' });
+  const rt = await open('Items', f);
+  await settle();
+  for (const row of [2, 0, 3, 1]) {
+    await rt.goTo(row);
+    await settle();
+    const want = [15, 10, 12, 12][row];
+    expect(text(rt, 'Total'), `row ${row}`).toBe(`$${want}.00`);
+  }
+});
+
+it('clicking the record selector selects the record and the Delete key deletes it after the confirmation', async () => {
+  const rt = await open('Items', itemsForm('', [], { DefaultView: 'continuous' }));
+  await settle();
+  await rt.goTo(1);
+  await settle();
+  const sel = (rt as unknown as { selectorEl: HTMLElement }).selectorEl;
+  sel.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+  await settle();
+  expect(sel.classList.contains('vfr-picked')).toBe(true);
+  rt.root.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }));
+  await until(() => dialogs.some(d => d.includes('delete 1 record')), 'the confirmation');
+  await until(() => rt.data!.count === 3, 'the record to go');
+  expect((await vdb.query("SELECT COUNT(*) FROM Items WHERE Name = 'Banana'")).rows[0][0]).toBe(0);
+});

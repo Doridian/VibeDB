@@ -37,6 +37,12 @@ const date = (name: string, o: Partial<FieldDef> = {}): FieldDef => ({ ...newFie
 const pk = (...fields: string[]) => ({ name: 'PrimaryKey', primary: true, fields: fields.map(name => ({ name })) });
 const ix = (name: string, field = name, unique = false) => ({ name, unique, fields: [{ name: field }] });
 
+/** A combo-box lookup: the key column (hidden) and the name column of a table, bound to the key. */
+const lookup = (table: string, keyField: string, nameField: string, limit = true): NonNullable<FieldDef['lookup']> => ({
+  displayControl: 'combobox', rowSourceType: 'table', rowSource: `SELECT [${keyField}], [${nameField}] FROM [${table}] ORDER BY [${nameField}]`,
+  boundColumn: 1, columnCount: 2, columnHeads: false, columnWidths: '0;2880', listRows: 12, listWidth: 'auto', limitToList: limit,
+});
+
 const TABLES: TableDef[] = [
   {
     name: 'Categories', description: 'The families of goods we import.',
@@ -65,8 +71,8 @@ const TABLES: TableDef[] = [
     fields: [
       key('ProductID', 'Product ID'),
       text('ProductName', 50, { required: true, caption: 'Product Name' }),
-      long('SupplierID', { caption: 'Supplier' }),
-      long('CategoryID', { caption: 'Category' }),
+      long('SupplierID', { caption: 'Supplier', lookup: lookup('Suppliers', 'SupplierID', 'CompanyName') }),
+      long('CategoryID', { caption: 'Category', lookup: lookup('Categories', 'CategoryID', 'CategoryName') }),
       text('QuantityPerUnit', 30, { caption: 'Quantity Per Unit', description: 'e.g. 12 tins per case' }),
       { ...newField('UnitPrice', 'currency'), caption: 'Unit Price', format: 'Currency', decimalPlaces: 2, validationRule: '>=0', validationText: 'The unit price cannot be negative.' },
       int('UnitsInStock', { caption: 'Units In Stock', validationRule: '>=0', validationText: 'Stock cannot go below zero.' }),
@@ -116,12 +122,12 @@ const TABLES: TableDef[] = [
     validationRule: '[RequiredDate] >= [OrderDate]', validationText: 'The required date cannot be before the order date.',
     fields: [
       key('OrderID', 'Order ID'),
-      text('CustomerID', 5, { required: true, caption: 'Customer' }),
-      long('EmployeeID', { caption: 'Employee' }),
+      text('CustomerID', 5, { required: true, caption: 'Customer', lookup: lookup('Customers', 'CustomerID', 'CompanyName') }),
+      long('EmployeeID', { caption: 'Employee', lookup: { ...lookup('Employees', 'EmployeeID', 'LastName'), rowSource: 'SELECT [EmployeeID], [FirstName] & " " & [LastName] FROM [Employees] ORDER BY [LastName]' } }),
       date('OrderDate', { caption: 'Order Date', defaultValue: 'Date()' }),
       date('RequiredDate', { caption: 'Required Date' }),
       date('ShippedDate', { caption: 'Shipped Date' }),
-      long('ShipVia', { caption: 'Ship Via' }),
+      long('ShipVia', { caption: 'Ship Via', lookup: lookup('Shippers', 'ShipperID', 'CompanyName') }),
       { ...newField('Freight', 'currency'), format: 'Currency', decimalPlaces: 2 },
       text('ShipName', 50, { caption: 'Ship Name' }), text('ShipAddress', 60, { caption: 'Ship Address' }),
       text('ShipCity', 30, { caption: 'Ship City' }), text('ShipRegion', 30, { caption: 'Ship Region' }),
@@ -133,7 +139,7 @@ const TABLES: TableDef[] = [
     name: 'Order Details', description: 'The lines of each order: product, price, quantity and discount.',
     fields: [
       long('OrderID', { caption: 'Order ID', required: true }),
-      long('ProductID', { caption: 'Product ID', required: true }),
+      long('ProductID', { caption: 'Product', required: true, lookup: lookup('Products', 'ProductID', 'ProductName') }),
       { ...newField('UnitPrice', 'currency'), caption: 'Unit Price', format: 'Currency', decimalPlaces: 2, required: true, validationRule: '>=0', validationText: 'The unit price cannot be negative.' },
       int('Quantity', { required: true, defaultValue: '1', validationRule: '>0', validationText: 'Order at least one.' }),
       { ...newField('Discount', 'number'), numberSize: 'single', format: 'Percent', required: true, defaultValue: '0', validationRule: '>=0 And <=1', validationText: 'The discount is a fraction between 0 and 1 (0.1 = 10%).' },
