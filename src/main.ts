@@ -4,6 +4,7 @@ import { blockBrowserKeys } from '@vb/browserKeys';
 import { watchFontScale } from '@vb/ui98/fontScale';
 import { TauriVdbApi } from './backend/vdbApi';
 import { Shell } from './shell/shell';
+import { startPath } from './startPath';
 
 watchFontScale();
 blockBrowserKeys(window);
@@ -19,9 +20,8 @@ async function main(): Promise<void> {
   const shell = new Shell(root, backend, new TauriVdbApi());
   backend.onQuitRequested(() => { void shell.closeDatabase().then(ok => (ok ? backend.quitApp() : undefined)); });
   await backend.showMainWindow();
-  // `vibedb <file.vdb>` (the arguments joined with spaces, so a path with spaces works unquoted) or a path in the URL hash
-  const arg = (await backend.commandLine?.().catch(() => '') ?? '').trim().replace(/^"(.*)"$/, '$1');
-  const start = arg || decodeURIComponent(location.hash.slice(1));
+  // `vibedb <file.vdb>` (the arguments joined with spaces, so a path with spaces works unquoted), a file:// URI or a path in the URL hash
+  const start = startPath(await backend.commandLine?.().catch(() => '') ?? '', location.hash);
   if (start) await shell.openPath(start);
 }
 
