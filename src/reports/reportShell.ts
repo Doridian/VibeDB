@@ -2,7 +2,11 @@
 // PDF, and keeping open previews in step with renames and deletes. `openReport(name, view, where)` is what
 // DoCmd.OpenReport calls (view: 'preview' | 'normal' (prints at once) | 'design').
 
-import { inputBox98, messageBox98 } from '@vb/ui98/dialogs';
+import { inputBox98, messageBox98, vbYes } from '@vb/ui98/dialogs';
+import type { FormDef } from '../forms/formModel';
+import { openFormDesign, type FormCodeLink, type FormDesign } from '../forms/design/formDesign';
+import { REPORT_FLAVOR } from './design/reportFlavor';
+import { sortingAndGrouping } from './design/sortingGrouping';
 import type { Backend } from '@vb/backend/backend';
 import { nextName, type VdbFile } from '../db/vdbFile';
 import type { QueryStore } from '../query/queryStore';
@@ -12,7 +16,7 @@ import { layoutReport, type ReportHooks, type ReportLayout } from './engine';
 import { reportPdf } from './pdf';
 import { openReportPreview, printLayout, type ReportPreview } from './preview';
 import { CancelledError, fetchReportData } from './reportData';
-import { parseReport, serializeReport, type ReportDef } from './reportModel';
+import { applyGrouping, groupingLosses, parseReport, serializeReport, type ReportDef } from './reportModel';
 import { chooseReportSource, reportWizard } from './reportWizard';
 
 export type ReportView = 'preview' | 'normal' | 'design';
@@ -28,6 +32,11 @@ export interface ReportShellHost {
   showError(e: unknown): void;
   /** Event code for a report (phase 7 plugs Format / NoData in here). */
   hooks?(name: string, def: ReportDef): ReportHooks | undefined;
+  /** Report Design: the report modules (Report_<name>) in code windows. */
+  code?: FormCodeLink;
+  /** The Query Builder behind RecordSource; the SQL applied, or null. */
+  queryBuilder?(sql: string): Promise<string | null>;
+  openQuery?(name: string): void;
 }
 
 /** The fields of a table or saved query for the wizard (captions, types, formats). */
@@ -45,10 +54,14 @@ export async function reportFields(schema: SchemaStore, queries: QueryStore, sou
 
 export class ReportShell {
   private previews = new Set<{ name: string; preview: ReportPreview }>();
+  private designs = new Set<FormDesign>();
 
   constructor(private readonly host: ReportShellHost) {}
 
-  get windows(): number { return this.previews.size; }
+  get windows(): number { return this.previews.size + this.designs.size; }
+
+  /** The open Report Design windows. */
+  get designWindows(): readonly FormDesign[] { return [...this.designs]; }
 
   private doc(): Document { return this.host.mdiHost.ownerDocument; }
 
@@ -111,13 +124,65 @@ export class ReportShell {
     await this.host.backend.writeTextFile(/\.pdf$/i.test(path) ? path : `${path}.pdf`, reportPdf(lay, name));
   }
 
-  /** Report Design is not built yet: says so (the report opens in Print Preview instead). */
-  async design(name: string | null): Promise<void> {
-    await messageBox98(this.doc(), {
-      prompt: `Report Design view is not built yet.${name ? ' The report opens in Print Preview instead.' : ' Use the Report Wizard or AutoReport to make a report.'}`,
-      title: 'VibeDB', buttons: 64,
+  private findDesign(name: string): FormDesign | undefined {
+    return [...this.designs].find(d => d.name?.toLowerCase() === name.toLowerCase());
+  }
+
+  /** Report Design for `name` (null: a new report, blank or `initial`); an open one comes to the front. */
+  async design(name: string | null, initial?: ReportDef): Promise<FormDesign | null> {
+    const vdb = this.host.vdb(), schema = this.host.schema(), queries = this.host.queries();
+    if (!vdb || !schema || !queries) return null;
+    const existing = name ? this.findDesign(name) : undefined;
+    if (existing) { existing.win.activate(); return existing; }
+    const d = await openFormDesign({
+      mdiHost: this.host.mdiHost, name, offset: this.host.offset(), flavor: REPORT_FLAVOR,
+      ...(initial ? { initial: initial as unknown as FormDef } : {}),
+      api: {
+        sources: () => queries.sources(),
+        fields: async s => (await reportFields(schema, queries, s)).map(f => ({ name: f.name, type: f.type, ...(f.caption ? { caption: f.caption } : {}), ...(f.format ? { format: f.format } : {}) })),
+        load: async n => (await vdb.getObject('report', n))?.data ?? null,
+        save: async (n, json) => { await vdb.saveObject('report', n, json); },
+        formNames: async () => (await vdb.objects('report')).map(o => o.name),
+      },
+      ...(this.host.code ? { code: this.host.code } : {}),
+      formView: n => { if (n) void this.openReport(n, 'preview').catch(e => this.host.showError(e)); return true; },
+      ...(this.host.queryBuilder ? { queryBuilder: (sql: string) => this.host.queryBuilder!(sql) } : {}),
+      ...(this.host.openQuery ? { openQuery: (n: string) => this.host.openQuery!(n) } : {}),
+      viewItems: w => [{ label: '&Sorting and Grouping...', action: () => void this.sortingAndGrouping(w).catch(e => this.host.showError(e)) }],
+      onSaved: () => this.host.reportsChanged(),
+      onError: e => this.host.showError(e),
     });
-    if (name) await this.openReport(name, 'preview');
+    this.designs.add(d);
+    const prev = d.win.onClose;
+    d.win.onClose = () => {
+      const ok = prev ? prev() : true;
+      if (ok !== false) this.designs.delete(d);
+      return ok;
+    };
+    return d;
+  }
+
+  /** View > Sorting and Grouping in Report Design. */
+  async sortingAndGrouping(w: FormDesign): Promise<void> {
+    const def = w.def as unknown as ReportDef;
+    const rows = await sortingAndGrouping(this.doc(), def.groups, w.fieldNames);
+    if (!rows) return;
+    const lost = groupingLosses(def, rows);
+    if (lost && await messageBox98(this.doc(), { prompt: 'Deleting this group section will delete all the controls in it. Do you want to continue?', title: 'VibeDB', buttons: 4 + 48 }) !== vbYes) return;
+    w.change(() => applyGrouping(def, rows));
+  }
+
+  /** A code window saved a report module: an open designer keeps that text. */
+  codeChanged(name: string, code: string): void { this.findDesign(name)?.codeChanged(code); }
+
+  /** Closing the database: every report design with unsaved changes asks Yes/No/Cancel; false when cancelled. */
+  async confirmClose(): Promise<boolean> {
+    for (const d of [...this.designs]) {
+      if (!d.dirty) continue;
+      d.win.activate();
+      if (!(await d.confirmClose())) return false;
+    }
+    return true;
   }
 
   private async freeName(base: string): Promise<string> {
@@ -162,15 +227,20 @@ export class ReportShell {
 
   renamed(from: string, to: string): void {
     for (const p of this.previews) if (p.name.toLowerCase() === from.toLowerCase()) { p.name = to; p.preview.win.setTitle(to); }
+    this.findDesign(from)?.renamed(to);
   }
 
   removed(name: string): void {
     for (const p of [...this.previews]) if (p.name.toLowerCase() === name.toLowerCase()) p.preview.win.close();
+    const d = this.findDesign(name);
+    if (d) { this.designs.delete(d); d.win.onClose = () => true; d.win.close(); d.dispose(); }
   }
 
   closeAll(): void {
     for (const p of [...this.previews]) p.preview.win.close();
     this.previews.clear();
+    for (const d of [...this.designs]) { d.win.onClose = () => true; d.win.close(); d.dispose(); }
+    this.designs.clear();
   }
 }
 
