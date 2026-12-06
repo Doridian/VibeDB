@@ -7,6 +7,7 @@ import { buildLayout, type IdeLayout } from '@vb/ide/layout';
 import { createImmediateWindow } from '@vb/ide/immediate';
 import { bindShortcuts, createMenubar, type MenuDef, type MenuItem } from '@vb/ui98/menubar';
 import { createToolbar } from '@vb/ui98/toolbar';
+import { cascadeRects, tileRects } from '@vb/model/mdi';
 import { inputBox98, messageBox98, showDialog98 } from '@vb/ui98/dialogs';
 import { h } from '@vb/ui98/dom';
 import { parseDbError, type VdbApi } from '../backend/vdbApi';
@@ -73,6 +74,7 @@ export class Shell {
   private menus: MenuDef[];
   private menubar: { refresh(): void };
   private toolbar: { refresh(): void };
+  private runPoll: ReturnType<typeof setInterval> | undefined;
   private status: HTMLElement;
   private recent = new RecentFiles();
   private wasRunning = false;
@@ -162,7 +164,7 @@ export class Shell {
       { icon: REL_ICONS.window, title: 'Relationships', action: () => void this.showRelationships(), enabled: () => !!this.vdb },
       { icon: FD_ICONS.autoForm, title: 'AutoForm', action: () => void this.autoForm(), enabled: () => !!this.vdb },
       { separator: true },
-      { icon: ICONS.run, title: 'Run Sub (F5)', action: () => void this.workspace.runSub(), enabled: () => !!this.vdb && this.workspace.mode !== 'run' },
+      { icon: ICONS.run, title: 'Run Sub (F5)', action: () => void this.workspace.runSub(), enabled: () => !!this.vdb && !this.workspace.executing },
       { icon: ICONS.stop, title: 'Reset', action: () => this.workspace.stop(), enabled: () => this.workspace.running },
       { icon: ICONS.immediate, title: 'Immediate Window (Ctrl+G)', action: () => { this.immediate.show(); this.immediate.focus(); } },
     ]);
@@ -186,6 +188,12 @@ export class Shell {
     const recentItems = (): MenuItem[] => this.recent.list().map((p, i) => ({
       label: `&${i + 1} ${p.split(/[\\/]/).pop()}`, action: () => void this.openPath(p),
     }));
+    const windowMenu: MenuDef = {
+      label: '&Window',
+      items: [],
+    };
+    // the list of open windows is read each time the menu opens
+    Object.defineProperty(windowMenu, 'items', { get: (): MenuItem[] => this.windowItems(hasDb) });
     const file: MenuDef = {
       label: '&File',
       items: [
@@ -249,12 +257,7 @@ export class Shell {
         ],
       },
       ...this.workspace.debugMenus(),
-      {
-        label: '&Window',
-        items: [
-          { label: '&Database Window', shortcut: 'F11', action: () => this.showDatabaseWindow(), enabled: () => hasDb() && this.specialKeys() },
-        ],
-      },
+      windowMenu,
       {
         label: '&Help',
         items: [
@@ -266,6 +269,43 @@ export class Shell {
     ];
   }
 
+  /** Open child windows of the MDI area, back to front, that are showing. */
+  private mdiWindows(): HTMLElement[] {
+    return [...this.layout.mdiHost.children].filter((c): c is HTMLElement => c.classList.contains('mdi98') && (c as HTMLElement).style.display !== 'none')
+      .sort((a, b) => Number(a.style.zIndex || 0) - Number(b.style.zIndex || 0));
+  }
+
+  private arrangeWindows(how: 'cascade' | 'horizontal' | 'vertical'): void {
+    const wins = this.mdiWindows().filter(w => !w.classList.contains('vfr-popup'));
+    if (!wins.length) return;
+    const ws = { width: this.layout.mdiHost.clientWidth, height: this.layout.mdiHost.clientHeight };
+    const rects = how === 'cascade'
+      ? cascadeRects(wins.map(w => ({ width: w.offsetWidth, height: w.offsetHeight })), ws)
+      : tileRects(wins.length, ws, how === 'vertical');
+    wins.forEach((w, i) => {
+      const r = rects[i];
+      Object.assign(w.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
+      w.dispatchEvent(new CustomEvent('mdiresize'));
+    });
+  }
+
+  private windowItems(hasDb: () => boolean): MenuItem[] {
+    const wins = this.mdiWindows().reverse();   // front first
+    const list: MenuItem[] = wins.slice(0, 9).map((w, i) => ({
+      label: `&${i + 1} ${(w.querySelector('.title-bar-text')?.textContent ?? '').replace(/&/g, '&&')}`,
+      checked: () => w.classList.contains('active'),
+      action: () => w.dispatchEvent(new MouseEvent('mousedown', { bubbles: false })),
+    }));
+    return [
+      { label: '&Database Window', shortcut: 'F11', action: () => this.showDatabaseWindow(), enabled: () => hasDb() && this.specialKeys() },
+      { separator: true, label: '' },
+      { label: '&Cascade', action: () => this.arrangeWindows('cascade'), enabled: () => wins.length > 0 },
+      { label: 'Tile &Horizontally', action: () => this.arrangeWindows('horizontal'), enabled: () => wins.length > 0 },
+      { label: 'Tile &Vertically', action: () => this.arrangeWindows('vertical'), enabled: () => wins.length > 0 },
+      ...(list.length ? [{ separator: true, label: '' }, ...list] : []),
+    ];
+  }
+
   private refreshUi(): void {
     // a program may have changed tables: open datasheets re-read when it ends
     if (this.wasRunning && !this.workspace.running) for (const d of this.tableWindows.values()) void d.refresh().catch(e => this.showError(e));
@@ -274,7 +314,11 @@ export class Shell {
     this.toolbar?.refresh();
     const title = this.startup?.appTitle || (this.vdb ? `${APP} - ${this.vdb.name}` : APP);
     if (this.doc.title !== title) this.setWindowTitle(title);
-    if (this.status) this.status.textContent = ({ design: 'Ready', run: 'Running...', break: 'Break' } as const)[this.workspace.mode];
+    const mode = this.workspace.mode;
+    if (this.status) this.status.textContent = mode === 'break' ? 'Break' : mode === 'run' && this.workspace.executing ? 'Running...' : 'Ready';
+    // forms keep the program alive while idle: poll until it ends to follow it in and out of event code
+    if (mode === 'run' && !this.runPoll) this.runPoll = setInterval(() => this.refreshUi(), 150);
+    else if (mode !== 'run' && this.runPoll) { clearInterval(this.runPoll); this.runPoll = undefined; }
   }
 
   async showError(e: unknown): Promise<void> {

@@ -420,7 +420,7 @@ export class FormRuntime {
     if (this.props.RecordSelectors) {
       const sel = h('div', { class: 'vfr-selector' });
       if (live) this.selectorEl = sel;
-      sel.addEventListener('mousedown', e => { e.preventDefault(); if (!live) void this.goTo(row); });
+      sel.addEventListener('mousedown', e => { e.preventDefault(); void this.selectRecord(row, live); });
       el.append(sel);
     }
     el.append(surface);
@@ -698,6 +698,7 @@ export class FormRuntime {
       if (this.closed || this.activeCtl === ctl) return;
       if (this.parent && !(await this.parent.enterSubform())) return;
       this.activeCtl = ctl;
+      if (this.recordSelected) { this.recordSelected = false; this.paintSelector(); }
       this.showEditText(ctl);
       await this.fire(ctl.name, 'Enter');
       await this.fire(ctl.name, 'GotFocus');
@@ -735,6 +736,15 @@ export class FormRuntime {
 
   private onKey(e: KeyboardEvent): void {
     if (this.view === 'datasheet') return;
+    if (this.recordSelected && (e.key === 'Delete' || e.key === 'Escape')) {
+      e.preventDefault();
+      const del = e.key === 'Delete';
+      this.recordSelected = false;
+      this.paintSelector();
+      if (del) void this.deleteRecord().catch(err => this.env.error(err));
+      return;
+    }
+    if (e.key === '-' && e.ctrlKey && !e.altKey) { e.preventDefault(); void this.deleteRecord().catch(err => this.env.error(err)); return; }
     if (e.key === 'Enter' && e.shiftKey) { e.preventDefault(); void this.run(async () => { if (this.activeCtl) await this.commitControl(this.activeCtl); await this.saveRecord(); }); return; }
     if (e.key === 'PageDown' && this.view === 'single') { e.preventDefault(); void this.goTo(this.cur + 1); return; }
     if (e.key === 'PageUp' && this.view === 'single') { e.preventDefault(); void this.goTo(this.cur - 1); return; }
@@ -924,9 +934,22 @@ export class FormRuntime {
     this.nav?.update();
   }
 
+  /** The record selector was clicked: the record is selected (Delete removes it) and the keyboard focus leaves the controls. */
+  private async selectRecord(row: number, live: boolean): Promise<void> {
+    if (this.closed || this.view === 'datasheet') return;
+    if (!live && !(await this.goTo(row))) return;
+    if (this.activeCtl && !(await this.commitControl(this.activeCtl))) return;
+    this.recordSelected = true;
+    this.root.tabIndex = -1;
+    this.root.focus();
+    this.paintSelector();
+  }
+  private recordSelected = false;
+
   private paintSelector(): void {
     const s = this.selectorEl;
     if (!s) return;
+    s.classList.toggle('vfr-picked', this.recordSelected);
     s.classList.toggle('vfr-current', !this.dirty);
     s.classList.toggle('vfr-dirty', this.dirty);
     s.classList.toggle('vfr-new', this.isNewRecord && !this.dirty);
@@ -1274,6 +1297,7 @@ export class FormRuntime {
   private async enterRecord(row: number, first: boolean): Promise<void> {
     this.buffer = {};
     this.dirty = false;
+    this.recordSelected = false;
     for (const c of this.ctls) c.pending = null;
     if (this.view === 'datasheet') {
       await this.grid?.reset(0);
@@ -1424,11 +1448,15 @@ export class FormRuntime {
 
   /** A display-only row's calculated control: evaluated with that row's values standing in for the current record. */
   private calcForRow(ctl: Ctl, values: DbValue[]): Promise<VBValue> {
-    const p = this.rowCalcs.then(async () => {
+    return this.calcExclusive(async () => {
       if (this.closed) return Null;
       this.rowOverride = values;
       try { return await this.env.call(this, ctl.calc!.fn!); } finally { this.rowOverride = null; }
     });
+  }
+  /** Calculated controls run one at a time: a row's override must never be seen by the current record's own evaluation. */
+  private calcExclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const p = this.rowCalcs.then(fn);
     this.rowCalcs = p.catch(() => Null);
     return p;
   }
@@ -1439,7 +1467,7 @@ export class FormRuntime {
   async recalc(): Promise<void> {
     for (const ctl of this.ctls) {
       if (!ctl.calc) continue;
-      ctl.value = ctl.calc.fn ? await this.env.call(this, ctl.calc.fn) : '#Name?';
+      ctl.value = ctl.calc.fn ? await this.calcExclusive(() => this.env.call(this, ctl.calc!.fn!)) : '#Name?';
       this.paint(ctl);
     }
   }
