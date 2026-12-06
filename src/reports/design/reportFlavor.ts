@@ -170,7 +170,12 @@ export function decorateReportControl(c: FormControl): void {
 
 export const REPORT_FLAVOR: DesignFlavor = {
   noun: 'Report',
-  parse: json => parseReport(json) as unknown as FormDef,
+  // the designer draws controls with the form's defaults: stored report controls get the report look spelled out
+  parse: json => {
+    const def = parseReport(json) as unknown as FormDef;
+    for (const c of def.controls) decorateReportControl(c);
+    return def;
+  },
   serialize: def => serializeReport(asReport(def)),
   blank: () => newReport() as unknown as FormDef,
   sectionIds: def => sectionOrder(asReport(def).groups),

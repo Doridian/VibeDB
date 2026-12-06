@@ -50,7 +50,8 @@ src/
                      renderer; formRecords.ts: record source, Filter/OrderBy/link scope)
   reports/           reports: the stored report (reportModel.ts), the band layout engine (engine.ts, expr.ts for expressions over
                      VibeBasic's parser and built-ins, textMetrics.ts for wrapping), records (reportData.ts), Print Preview (preview.ts,
-                     pageView.ts), PDF writer (pdf.ts), Report Wizard and AutoReport (reportWizard.ts, build.ts), the shell glue (reportShell.ts)
+                     pageView.ts), PDF writer (pdf.ts), Report Wizard and AutoReport (reportWizard.ts, build.ts), the shell glue (reportShell.ts),
+                     Me / Reports! and event procedures (reportObject.ts), Report Design's flavor and Sorting and Grouping (design/)
   startup/           Tools > Startup... (startupOptions.ts, startupDialog.ts) and the Switchboard Manager (switchboard.ts: model, table,
                      form and VBA generator; switchboardManager.ts: dialogs). AutoExec is run by VbaWorkspace.runStartup
   demo/              the Vibe Traders sample database (vibeTraders.ts), built through the stores; Help > Sample Database
@@ -109,7 +110,15 @@ vendor/vibebasic/    VibeBasic (our fork's `vibedb` branch: a release tag plus o
 - **Reports** (`src/reports/`): `layoutReport(def, data)` is pure (no DOM, no database): it returns pages of primitives in
   twips, which the preview draws as DOM, `printLayout` prints and `reportPdf` writes. Text is wrapped with built-in
   Helvetica metrics; the preview uses Arial / Liberation Sans (metric-compatible), so line breaks agree everywhere. A
-  report reading `[Pages]` is laid out twice. Report events are not run yet; `ReportShellHost.hooks` is where VBA plugs in.
+  report reading `[Pages]` is laid out twice. The engine is a generator: `layoutReport` answers its hook requests
+  (Format, Print, NoData, Page) at once, `layoutReportAsync` awaits them, so VBA event code can run per band while the
+  engine stays pure; event code changes `LiveProps` (control and section properties) that the engine reads. `Me` /
+  `Reports!X` is a `ReportObject` (`reportObject.ts`); `ReportEvents` fires the module's procedures. `ReportShell.render`
+  asks the host (`withCode` → `VbaWorkspace.withReport`) for the events: the running program, or one started for the report
+  (an `AccessContext.task`), kept alive while the preview is open (`AccessSession.openReports`).
+- **Form and Report Design** share one window (`src/forms/design/formDesign.ts`) parameterised by a `DesignFlavor`
+  (`flavor.ts`; reports: `src/reports/design/reportFlavor.ts`). A report is handed to it as a FormDef (same controls;
+  sections looked up by `id` before `kind`, see `formModel.section`), so designOps, palettes and undo work unchanged.
 
 - **Startup** (`src/startup/`): options live in `vdb_meta['startup']`. `Shell.openPath` applies them (`applyStartup`: window title,
   status bar, toolbar, hidden design menus, Database Window, shortcut menus) and then `VbaWorkspace.runStartup(form)` starts

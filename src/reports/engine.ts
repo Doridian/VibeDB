@@ -5,6 +5,7 @@
 //
 // - Can Grow / Can Shrink text boxes: their text is wrapped with the standard font metrics (textMetrics.ts); controls
 //   below a growing (or shrinking) one move with it and the section grows (shrinks) when allowed.
+// - A Page Break control breaks the page before its band (top half of the section) or after it (bottom half).
 // - Keep Together (group: Whole Group / With First Detail) moves a group that does not fit on the rest of a page to the
 //   next one when it would fit there; sections are never split. Force New Page before / after; Repeat Section.
 // - [Page] and [Pages]: the report is laid out twice when any control reads Pages (the first pass counts the pages).
@@ -674,7 +675,10 @@ function* layoutGen(def: ReportDef, data: ReportData, opts: LayoutOptions): Gene
           page = null;
           yield* startPage(!isRH);
         }
-        if (needNewPage || ((sec.forceNewPage === 'before' || sec.forceNewPage === 'beforeAndAfter') && contentOnPage)) {
+        // a Page Break control: in the top half of its section it breaks before the band, else after it
+        const breaks = def.controls.filter(c => c.type === 'PageBreak' && c.section === sec.id && cp<boolean>(c, 'Visible') !== false);
+        const breakBefore = breaks.some(c => c.top * 2 < sec.height), breakAfter = breaks.some(c => c.top * 2 >= sec.height);
+        if (needNewPage || ((sec.forceNewPage === 'before' || sec.forceNewPage === 'beforeAndAfter' || breakBefore) && contentOnPage)) {
           yield* startPage(true);
           needNewPage = false;
         }
@@ -697,7 +701,7 @@ function* layoutGen(def: ReportDef, data: ReportData, opts: LayoutOptions): Gene
           contentOnPage = true;
           if (isRH) { pageHasRH = true; yield* placePageHeader(); }
           if (sec.kind === 'reportFooter') pageHasRF = true;
-          if (sec.forceNewPage === 'after' || sec.forceNewPage === 'beforeAndAfter') needNewPage = true;
+          if (sec.forceNewPage === 'after' || sec.forceNewPage === 'beforeAndAfter' || breakAfter) needNewPage = true;
         }
       }
       if (band.startLevel !== undefined) openHeaders[band.startLevel] = band;
