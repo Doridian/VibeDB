@@ -51,6 +51,8 @@ src/
   reports/           reports: the stored report (reportModel.ts), the band layout engine (engine.ts, expr.ts for expressions over
                      VibeBasic's parser and built-ins, textMetrics.ts for wrapping), records (reportData.ts), Print Preview (preview.ts,
                      pageView.ts), PDF writer (pdf.ts), Report Wizard and AutoReport (reportWizard.ts, build.ts), the shell glue (reportShell.ts)
+  startup/           Tools > Startup... (startupOptions.ts, startupDialog.ts) and the Switchboard Manager (switchboard.ts: model, table,
+                     form and VBA generator; switchboardManager.ts: dialogs). AutoExec is run by VbaWorkspace.runStartup
   demo/              the Vibe Traders sample database (vibeTraders.ts), built through the stores; Help > Sample Database
   shell/             main window, Database Window, icons
   vba/               AccessSession (RunSession + the global objects + open forms), CurrentDb with Jet SQL and TableDefs/QueryDefs
@@ -102,3 +104,12 @@ vendor/vibebasic/    VibeBasic (our fork's `vibedb` branch: a release tag plus o
   twips, which the preview draws as DOM, `printLayout` prints and `reportPdf` writes. Text is wrapped with built-in
   Helvetica metrics; the preview uses Arial / Liberation Sans (metric-compatible), so line breaks agree everywhere. A
   report reading `[Pages]` is laid out twice. Report events are not run yet; `ReportShellHost.hooks` is where VBA plugs in.
+
+- **Startup** (`src/startup/`): options live in `vdb_meta['startup']`. `Shell.openPath` applies them (`applyStartup`: window title,
+  status bar, toolbar, hidden design menus, Database Window, shortcut menus) and then `VbaWorkspace.runStartup(form)` starts
+  a program that opens the Display Form and runs `AutoExec` (a Public Sub/Function of a standard module). Shift (tracked
+  on key and mouse events) or `{ bypassStartup: true }` (harness: `?noStartup`) skips all of it. The Switchboard Manager only
+  writes the table `Switchboard Items` and the form `Switchboard`; the form's code needs nothing but `DoCmd` and `Application.Run`.
+- **Form windows**: PopUp forms get a z-index above ordinary windows, Modal ones (and acDialog) a veil; BorderStyle/ControlBox/
+  CloseButton/MinMaxButtons shape the title bar (`FormRuntime.chrome`), and DoCmd.Maximize/Minimize/Restore go through
+  `FormRuntime.setWindowState`. Tab Control pages are VibeBasic SSTab pages (`ControlDef.tab`); `Me!Tab.Value` is the page index.

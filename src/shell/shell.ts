@@ -401,7 +401,15 @@ export class Shell {
         startupForm: async () => (await loadStartup(vdb)).displayForm,
         setStartupForm: async name => { await saveStartup(vdb, { ...(await loadStartup(vdb)), displayForm: name }); },
       });
-      if (wrote) { this.showDatabaseWindowCategory('table'); this.showDatabaseWindowCategory('form'); }
+      if (wrote) {
+        this.showDatabaseWindowCategory('table');
+        this.showDatabaseWindowCategory('form');
+        // forms run in the program that was compiled when it started: the new Switchboard needs a fresh one
+        if (this.workspace.mode === 'run' && this.workspace.openForms.length) {
+          await messageBox98(this.doc, { prompt: 'The open forms are closed so that the new Switchboard form can run.', title: APP, buttons: 64 });
+          await this.workspace.currentSession?.closeForms();
+        }
+      }
     } catch (e) {
       await this.showError(e);
     }
