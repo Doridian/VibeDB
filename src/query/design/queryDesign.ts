@@ -37,12 +37,16 @@ export interface QueryDesignOptions {
    * query; Save and the close prompt hand the SQL back through `apply` and nothing is stored as a query.
    */
   builder?: { sql: string; apply(sql: string): void };
+  /** The "Ask..." button (natural language to SQL): resolves with SQL to put into the window, or null. Absent: no button. */
+  ask?(): Promise<string | null>;
 }
 
 export interface QueryDesign {
   win: MdiWindow;
   readonly dirty: boolean;
   save(): Promise<boolean>;
+  /** Puts SQL into SQL view (never runs it); then shows the design when the SQL can be shown as one. Returns whether the design shows. */
+  setSql(sql: string): Promise<boolean>;
 }
 
 export async function openQueryDesign(o: QueryDesignOptions): Promise<QueryDesign> {
@@ -125,7 +129,8 @@ class QueryDesignView implements QueryDesign {
       this.button(QUERY_ICONS.showTable, 'Show Table', () => this.showTables()),
       this.totalsButton,
       h('span', { class: 'qd-top', title: 'Top Values' }, this.top.el),
-      this.button(QUERY_ICONS.properties, 'Properties', () => this.properties()));
+      this.button(QUERY_ICONS.properties, 'Properties', () => this.properties()),
+      ...(this.o.ask ? [h('span', { class: 'dbw-sep' }), this.button(QUERY_ICONS.ask, 'Ask...', () => this.askAi())] : []));
 
     this.upper = h('div', { class: 'qd-upper' }, this.canvas.el);
     const split = h('div', { class: 'qd-split' });
@@ -146,6 +151,22 @@ class QueryDesignView implements QueryDesign {
     b.innerHTML = icon;
     b.addEventListener('click', e => this.fire(Promise.resolve(run(e))));
     return b;
+  }
+
+  /** "Ask...": the model's SQL goes into SQL view; the design shows when it parses. */
+  private async askAi(): Promise<void> {
+    const sql = await this.o.ask!();
+    if (sql) await this.setSql(sql);
+  }
+
+  async setSql(sql: string): Promise<boolean> {
+    this.sqlBox.value = sql;
+    this.sqlChanged = true;
+    this.generated = null;
+    this.showView('sql');
+    this.syncTitle();
+    if (!sqlToDesign(sql)) return false;
+    return this.enterDesign();
   }
 
   // -- loading ---------------------------------------------------------------------------------------------------------

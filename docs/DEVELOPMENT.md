@@ -54,6 +54,12 @@ src/
   startup/           Tools > Startup... (startupOptions.ts, startupDialog.ts) and the Switchboard Manager (switchboard.ts: model, table,
                      form and VBA generator; switchboardManager.ts: dialogs). AutoExec is run by VbaWorkspace.runStartup
   demo/              the Vibe Traders sample database (vibeTraders.ts), built through the stores; Help > Sample Database
+  ai/                AI features on VibeBasic's aiChat (settings: Tools > AI Settings opens its Options AI tab; keys never go
+                     into a .vdb). prompts.ts holds every prompt; proposal.ts validates and repairs the model's schema JSON;
+                     build.ts builds it through SchemaStore/RelationshipStore/QueryStore (File > New Database from Description);
+                     nlQuery.ts + the "Ask..." button of Query Design; aiFeatures.ts is what the shell calls (and Ask AI About
+                     Code, which adds the object model and schema to VibeBasic's code prompt); client.ts streams with a cancellable
+                     dialog; fakeAi.ts is the no-network provider (dev.html?fakeai, tests/ai.test.ts)
   shell/             main window, Database Window, icons
   vba/               AccessSession (RunSession + the global objects + open forms), CurrentDb with Jet SQL and TableDefs/QueryDefs
                      (dao.ts), DoCmd/Forms/Screen/Application/CurrentProject (accessObjects.ts), constants and the hidden Nz/DLookup
