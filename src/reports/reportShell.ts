@@ -12,7 +12,9 @@ import { nextName, type VdbFile } from '../db/vdbFile';
 import type { QueryStore } from '../query/queryStore';
 import type { SchemaStore } from '../schema/schemaStore';
 import { buildReport, type BuildField } from './build';
-import { layoutReport, type ReportHooks, type ReportLayout } from './engine';
+import { Null, type VBValue } from '@vb/lang/values';
+import { layoutReport, layoutReportAsync, type ReportHooks, type ReportLayout } from './engine';
+import { ReportObject, type ReportEvents } from './reportObject';
 import { reportPdf } from './pdf';
 import { openReportPreview, printLayout, type ReportPreview } from './preview';
 import { CancelledError, fetchReportData } from './reportData';
@@ -20,6 +22,10 @@ import { applyGrouping, groupingLosses, parseReport, serializeReport, type Repor
 import { chooseReportSource, reportWizard } from './reportWizard';
 
 export type ReportView = 'preview' | 'normal' | 'design';
+
+export interface OpenReportOptions { where?: string; openArgs?: VBValue; windowMode?: number }
+
+interface PreviewEntry { name: string; preview: ReportPreview; rep: ReportObject }
 
 export interface ReportShellHost {
   mdiHost: HTMLElement;
@@ -30,8 +36,10 @@ export interface ReportShellHost {
   offset(): number;
   reportsChanged(): void;
   showError(e: unknown): void;
-  /** Event code for a report (phase 7 plugs Format / NoData in here). */
+  /** Plain hooks for a report without a program (tests). */
   hooks?(name: string, def: ReportDef): ReportHooks | undefined;
+  /** Runs `body` with the events of the report's module in the program (null: no code runs); its result is returned. */
+  withCode?(rep: ReportObject, body: (ev: ReportEvents | null) => Promise<boolean>): Promise<boolean>;
   /** Report Design: the report modules (Report_<name>) in code windows. */
   code?: FormCodeLink;
   /** The Query Builder behind RecordSource; the SQL applied, or null. */
@@ -53,7 +61,7 @@ export async function reportFields(schema: SchemaStore, queries: QueryStore, sou
 }
 
 export class ReportShell {
-  private previews = new Set<{ name: string; preview: ReportPreview }>();
+  private previews = new Set<PreviewEntry>();
   private designs = new Set<FormDesign>();
 
   constructor(private readonly host: ReportShellHost) {}
@@ -65,8 +73,9 @@ export class ReportShell {
 
   private doc(): Document { return this.host.mdiHost.ownerDocument; }
 
-  /** Lays report `def` out (fetching its records). Null when a parameter prompt was cancelled. */
-  async run(name: string, def: ReportDef, where?: string): Promise<ReportLayout | null> {
+  /** Lays report `def` out (fetching its records), with the report's event code when given. Null when a parameter
+   *  prompt was cancelled. */
+  async run(name: string, def: ReportDef, where?: string, ev?: ReportEvents | null): Promise<ReportLayout | null> {
     const vdb = this.host.vdb(), schema = this.host.schema(), queries = this.host.queries();
     if (!vdb || !schema || !queries) return null;
     try {
@@ -77,6 +86,7 @@ export class ReportShell {
           return v === '' ? null : v;
         },
       }, def, where);
+      if (ev) return await layoutReportAsync(def, data, { hooks: ev.hooks, live: ev.report.live });
       return layoutReport(def, data, { hooks: this.host.hooks?.(name, def) });
     } catch (e) {
       if (e instanceof CancelledError) return null;
@@ -90,29 +100,80 @@ export class ReportShell {
     return parseReport(o.data);
   }
 
-  /** DoCmd.OpenReport and the Database Window: Print Preview (default), print at once ('normal') or Design view. */
-  async openReport(name: string, view: ReportView = 'preview', where?: string): Promise<void> {
-    if (view === 'design') { await this.design(name); return; }
+  /**
+   * Opens report `name` with its event code (Open, NoData, Format/Print, Page, Close) and hands the layout to `sink`.
+   * False when the report did not open: Open or NoData cancelled it, or a parameter prompt was cancelled.
+   */
+  private async render(name: string, opts: OpenReportOptions, sink: (layout: ReportLayout, rep: ReportObject, ev: ReportEvents | null) => Promise<void>): Promise<boolean> {
     const def = await this.load(name);
-    const existing = [...this.previews].find(p => p.name.toLowerCase() === name.toLowerCase());
-    const layout = await this.run(name, def, where);
-    if (!layout) return;
-    if (layout.noData && layout.pages.length === 0) return;   // NoData cancelled it
-    if (view === 'normal') { printLayout(this.doc(), layout); return; }
-    if (existing && !where) { existing.preview.update(layout); existing.preview.win.activate(); return; }
-    const entry = { name, preview: null as unknown as ReportPreview };
-    entry.preview = openReportPreview({
-      mdiHost: this.host.mdiHost, title: def.props.Caption || name, layout, offset: this.host.offset(),
-      exportPdf: () => void this.exportPdf(entry.name, layout).catch(e => this.host.showError(e)),
-      design: () => void this.design(entry.name),
-    });
-    this.previews.add(entry);
-    const prev = entry.preview.win.onClose;
-    entry.preview.win.onClose = () => {
-      const ok = prev ? prev() : true;
-      if (ok !== false) this.previews.delete(entry);
-      return ok;
+    const rep = new ReportObject(name, def, opts.openArgs ?? Null);
+    const body = async (ev: ReportEvents | null): Promise<boolean> => {
+      let handed = false;
+      try {
+        if (ev && !(await ev.open())) return false;
+        const layout = await this.run(name, rep.def, opts.where, ev);
+        if (!layout || (layout.noData && layout.pages.length === 0)) return false;   // NoData cancelled it
+        handed = true;
+        await sink(layout, rep, ev);
+        return true;
+      } finally {
+        if (!handed) ev?.finish();
+      }
     };
+    return this.host.withCode ? this.host.withCode(rep, body) : body(null);
+  }
+
+  /** DoCmd.OpenReport and the Database Window: Print Preview (default), print at once ('normal') or Design view.
+   *  False when the report did not open (Open or NoData cancelled it). */
+  async openReport(name: string, view: ReportView = 'preview', where?: string, opts: Omit<OpenReportOptions, 'where'> = {}): Promise<boolean> {
+    if (view === 'design') { await this.design(name); return true; }
+    const existing = [...this.previews].find(p => p.name.toLowerCase() === name.toLowerCase());
+    if (existing && !where && view === 'preview') { existing.preview.win.activate(); return true; }
+    if (existing && view === 'preview') existing.preview.win.close();
+    return this.render(name, { ...opts, ...(where ? { where } : {}) }, async (layout, rep, ev) => {
+      if (view === 'normal') {
+        printLayout(this.doc(), layout);
+        await ev?.close();
+        return;
+      }
+      const entry: PreviewEntry = { name, preview: null as unknown as ReportPreview, rep };
+      entry.preview = openReportPreview({
+        mdiHost: this.host.mdiHost, title: rep.def.props.Caption || name, layout, offset: this.host.offset(),
+        exportPdf: () => void this.exportPdf(entry.name, layout).catch(e => this.host.showError(e)),
+        design: () => { entry.preview.win.close(); void this.design(entry.name); },
+      });
+      rep.isOpen = true;
+      this.previews.add(entry);
+      const prev = entry.preview.win.onClose;
+      entry.preview.win.onClose = () => {
+        const ok = prev ? prev() : true;
+        if (ok !== false && this.previews.delete(entry)) {
+          rep.isOpen = false;
+          void ev?.close().catch(e => this.host.showError(e));
+        }
+        return ok;
+      };
+      await ev?.activate();
+    });
+  }
+
+  /** The reports open in Print Preview (Reports!). */
+  openReports(): ReportObject[] { return [...this.previews].map(p => p.rep); }
+
+  /** DoCmd.Close acReport. */
+  closeReport(name: string): void {
+    for (const p of [...this.previews]) if (p.name.toLowerCase() === name.toLowerCase()) p.preview.win.close();
+  }
+
+  /** DoCmd.OutputTo acOutputReport, acFormatPDF: the report (with its event code) written to `path`. */
+  async outputPdf(name: string, path: string): Promise<void> {
+    await this.render(name, {}, async (layout, _rep, ev) => {
+      try {
+        await this.host.backend.writeTextFile(/\.pdf$/i.test(path) ? path : `${path}.pdf`, reportPdf(layout, name));
+      } finally {
+        await ev?.close();
+      }
+    });
   }
 
   /** Export to PDF: asks for a file name and writes it. */

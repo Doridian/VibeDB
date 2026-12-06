@@ -21,6 +21,7 @@ import type { MenuDef } from '@vb/ui98/menubar';
 import { nextName, type VdbFile } from '../db/vdbFile';
 import { formModuleName, parseForm, serializeForm } from '../forms/formModel';
 import { parseReport, reportModuleName, serializeReport } from '../reports/reportModel';
+import type { ReportEvents, ReportObject } from '../reports/reportObject';
 import { ensureEventProc, NEW_FORM_MODULE } from '../forms/design/eventProcs';
 import { AccessSession, type FormsContext } from './accessSession';
 import { prepareFormModule, type PreparedModule } from '../forms/run/formModule';
@@ -107,8 +108,11 @@ export class VbaWorkspace {
         const forms = this.formsContext(vdb);
         const immediate = this.pendingImmediate ?? undefined;
         this.pendingImmediate = null;
+        const task = this.startTask ?? undefined;
+        this.startTask = null;
         return new AccessSession(this.withFormModules(p, forms.prepared), host, { ...cb, appName: vdb.name }, {
           dbPath: vdb.path, dbName: vdb.path, forms, ...(o.shell ? { shell: o.shell } : {}), ...(immediate ? { immediate } : {}),
+          ...(task ? { task } : {}),
         });
       },
     });
@@ -360,6 +364,45 @@ export class VbaWorkspace {
         if (m.source.trim() || m.calcName) this.preparedForms.set(o.name.toLowerCase(), m);
       } catch { /* a form that cannot be read opens with an error later */ }
     }
+    // report modules run as form modules too (their Me is the report: AccessSession.reportOfModule)
+    for (const o of await vdb.objects('report')) {
+      try {
+        const def = parseReport(o.data);
+        const source = this.formModuleCode(o.name, 'report') ?? def.code;
+        if (source.trim()) this.preparedForms.set(`report:${o.name.toLowerCase()}`, { name: reportModuleName(o.name), source, calcName: '', calcSource: '', calcs: new Map() });
+      } catch { /* a report that cannot be read fails when it opens */ }
+    }
+  }
+
+  private startTask: ((s: AccessSession) => Promise<void>) | null = null;
+
+  /**
+   * Runs `body` with the events of report `rep` in the program: the running one, or one started for it (with every
+   * form's and report's module) that keeps running while the report is open. A report without event procedures, or one
+   * opened in break mode, runs no code.
+   */
+  async withReport(rep: ReportObject, body: (ev: ReportEvents | null) => Promise<boolean>): Promise<boolean> {
+    const vdb = this.requireDb();
+    const code = this.formModuleCode(rep.name, 'report') ?? rep.def.code;
+    if (this.ide.mode === 'break' || !/^\s*(Private\s+|Public\s+)?Sub\b/im.test(code)) return body(null);   // no event procedures
+    const s = this.currentSession;
+    if (this.ide.mode === 'run' && s && !s.ended) return body(s.reportEvents(rep));
+    await this.flush().catch(e => this.o.onError?.(e));
+    await this.loadFormModules(vdb);
+    this.printed = false;
+    let result: { ok: boolean } | { err: unknown } | null = null;
+    this.startTask = async ses => {
+      try { result = { ok: await body(ses.reportEvents(rep)) }; } catch (e) { result = { err: e }; }
+    };
+    try {
+      await this.run.start(false);
+    } finally {
+      this.startTask = null;
+    }
+    const r = result as { ok: boolean } | { err: unknown } | null;
+    if (!r) return false;
+    if ('err' in r) throw r.err;
+    return r.ok;
   }
 
   /**

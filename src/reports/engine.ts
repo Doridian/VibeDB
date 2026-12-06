@@ -20,6 +20,7 @@ import { formatValue, generalDateText } from '@vb/lang/builtins/format';
 import { binaryOp } from '@vb/lang/interp/operators';
 import { Null, NullT, VBDecimal, isDate, toNumber, toStr, type VBValue } from '@vb/lang/values';
 import type { FieldDef } from '../schema/types';
+import type { FormPropValue } from '../forms/formModel';
 import { boundField } from '../forms/formModel';
 import { AGGREGATES, NameError, evaluate, namesIn, parseReportExpr, type EvalEnv } from './expr';
 import {
@@ -68,16 +69,50 @@ export interface ReportData {
   rows: VBValue[][];
 }
 
-/** The seam for report events (the VBA side): Format of a band (false: do not print it), NoData (true: cancel). */
-export interface ReportHooks {
-  format?(sectionId: string, info: { page: number; row: VBValue[] | null }): boolean | void;
-  noData?(): boolean | void;
+/** A band about to be laid out (Format) or drawn (Print), as the report's event code sees it. */
+export interface BandEvent {
+  sectionId: string;
+  /** The page it goes on, and the page count (0 in the first pass of a report that reads [Pages]). */
+  page: number;
+  pages: number;
+  /** The current record (column order), or null. */
+  row: VBValue[] | null;
+  /** The value of a control of the report or a field of the current record (undefined: no such name). */
+  value(name: string): VBValue | undefined;
 }
+
+type HookResult = boolean | void | Promise<boolean | void>;
+
+/**
+ * The seam for report events (the VBA side): Format of a band (false: the band is skipped), Print (false: the band
+ * keeps its space but is not drawn), NoData (true: cancel), Page (a page is complete). A hook may return a Promise:
+ * `layoutReportAsync` waits for it (`layoutReport` does not).
+ */
+export interface ReportHooks {
+  format?(e: BandEvent): HookResult;
+  print?(e: BandEvent): HookResult;
+  noData?(): HookResult;
+  page?(e: { page: number; pages: number }): void | Promise<void>;
+}
+
+/** Properties the event code changed while the report is laid out (Me!Ctl.Visible, .Caption, Me.Section(n).Visible ...). */
+export interface LiveProps {
+  /** By control id: prop name → value (Visible, Caption, Value, ForeColor, BackColor, BackStyle, Font ...). */
+  controls: Map<string, Record<string, FormPropValue>>;
+  /** By section id. */
+  sections: Map<string, { visible?: boolean; height?: number }>;
+}
+
+export const newLiveProps = (): LiveProps => ({ controls: new Map(), sections: new Map() });
 
 export interface LayoutOptions {
   hooks?: ReportHooks;
   locale?: string;
+  /** Changes made by event code; read for every band. */
+  live?: LiveProps;
 }
+
+type Req = { t: 'format' | 'print'; e: BandEvent } | { t: 'page'; page: number; pages: number } | { t: 'noData' };
 
 // -- helpers ------------------------------------------------------------------------------------------------------------
 
@@ -181,9 +216,45 @@ interface Measured {
   items: { c: ReportControl; top: number; height: number; lines?: string[]; value?: VBValue; checked?: boolean }[];
 }
 
+/** Lays a report out with hooks that answer at once (a Promise from a hook counts as no answer). */
 export function layoutReport(def: ReportDef, data: ReportData, opts: LayoutOptions = {}): ReportLayout {
-  const locale = opts.locale ?? 'en-US';
   const hooks = opts.hooks ?? {};
+  const gen = layoutGen(def, data, opts);
+  let r = gen.next();
+  while (!r.done) {
+    const v = answer(hooks, r.value);
+    r = gen.next(v instanceof Promise ? undefined : v);
+  }
+  return r.value;
+}
+
+/** Lays a report out, waiting for the event code of each hook (VBA runs asynchronously). */
+export async function layoutReportAsync(def: ReportDef, data: ReportData, opts: LayoutOptions = {}): Promise<ReportLayout> {
+  const hooks = opts.hooks ?? {};
+  const gen = layoutGen(def, data, opts);
+  let r = gen.next();
+  while (!r.done) r = gen.next(await answer(hooks, r.value));
+  return r.value;
+}
+
+function answer(h: ReportHooks, q: Req): HookResult {
+  switch (q.t) {
+    case 'format': return h.format?.(q.e);
+    case 'print': return h.print?.(q.e);
+    case 'noData': return h.noData?.();
+    case 'page': return h.page?.({ page: q.page, pages: q.pages });
+  }
+}
+
+function* layoutGen(def: ReportDef, data: ReportData, opts: LayoutOptions): Generator<Req, ReportLayout, boolean | void | undefined> {
+  const locale = opts.locale ?? 'en-US';
+  const live = opts.live ?? newLiveProps();
+  /** A control's prop as event code left it, else stored, else the report default. */
+  const cp = <T extends FormPropValue>(c: ReportControl, name: string): T => {
+    const o = live.controls.get(c.id);
+    return (o && name in o ? o[name] : rprop<T>(c, name)) as T;
+  };
+  const shown = (s: ReportSection) => s.enabled && (live.sections.get(s.id)?.visible ?? s.visible);
   const p = def.props.page;
   const paper = PAPER[p.paperSize] ?? PAPER[1];
   const landscape = p.orientation === 'landscape';
@@ -196,7 +267,7 @@ export function layoutReport(def: ReportDef, data: ReportData, opts: LayoutOptio
   const sectionById = new Map(def.sections.map(s => [s.id, s]));
   const G = def.groups.length;
 
-  if (!data.rows.length && hooks.noData?.()) return { pages: [], noData: true, ...base };
+  if (!data.rows.length && (yield { t: 'noData' })) return { pages: [], noData: true, ...base };
 
   // the value of a field / expression over one row, for sorting and grouping
   const rowEnv = (row: VBValue[]): EvalEnv => ({
@@ -280,7 +351,7 @@ export function layoutReport(def: ReportDef, data: ReportData, opts: LayoutOptio
     try { return namesIn(parseReportExpr(s.slice(1))).has('pages'); } catch { return false; }
   });
 
-  const run = (totalPages: number): ReportPage[] => {
+  function* run(totalPages: number): Generator<Req, ReportPage[], boolean | void | undefined> {
     const pages: ReportPage[] = [];
     const running = new Map<string, number>();
     const lastShown = new Map<string, string>();
@@ -293,15 +364,17 @@ export function layoutReport(def: ReportDef, data: ReportData, opts: LayoutOptio
 
     const ph = sectionById.get('pageHeader')!;
     const pf = sectionById.get('pageFooter')!;
-    const pfH = pf.enabled && pf.visible ? pf.height : 0;
+    const pfH = shown(pf) ? pf.height : 0;
     const top = p.marginTop, limit = () => pageH - p.marginBottom - pfH;
 
     // -- evaluation --
     const evalControl = (c: ReportControl, band: Band, dry: boolean, guard: Set<string>): VBValue => {
       if (c.type === 'Label') return Null;
       const src = sourceOf(c);
+      const set = live.controls.get(c.id);
       let v: VBValue;
-      if (!src.trim()) v = Null;
+      if (set && 'Value' in set && !src.trim().startsWith('=')) v = set.Value as VBValue;
+      else if (!src.trim()) v = Null;
       else if (src.trim().startsWith('=')) {
         if (guard.has(c.id)) return Null;
         guard.add(c.id);
@@ -392,7 +465,7 @@ export function layoutReport(def: ReportDef, data: ReportData, opts: LayoutOptio
       const sec = band.section;
       const guard = new Set<string>();
       const items: Measured['items'] = [];
-      const list = def.controls.filter(c => c.section === sec.id && rprop<boolean>(c, 'Visible') !== false);
+      const list = def.controls.filter(c => c.section === sec.id && cp<boolean>(c, 'Visible') !== false);
       let maxOldBottom = 0;
       for (const c of list) {
         maxOldBottom = Math.max(maxOldBottom, c.top + c.height);
@@ -400,7 +473,7 @@ export function layoutReport(def: ReportDef, data: ReportData, opts: LayoutOptio
           items.push({ c, top: c.top, height: c.height });
           continue;
         }
-        const font = (rprop<FontValue>(c, 'Font') ?? REPORT_FONT) as FontValue;
+        const font = (cp<FontValue>(c, 'Font') ?? REPORT_FONT) as FontValue;
         const lh = lineHeight(font);
         if (c.type === 'CheckBox' || c.type === 'OptionButton' || c.type === 'ToggleButton') {
           const v = evalControl(c, band, dry, guard);
@@ -411,7 +484,7 @@ export function layoutReport(def: ReportDef, data: ReportData, opts: LayoutOptio
         }
         let text: string;
         let value: VBValue = Null;
-        if (c.type === 'Label' || c.type === 'CommandButton') text = String(rprop<string>(c, 'Caption') ?? '');
+        if (c.type === 'Label' || c.type === 'CommandButton') text = String(cp<string>(c, 'Caption') ?? '');
         else {
           value = evalControl(c, band, dry, guard);
           if (typeof value === 'string' && (value === '#Error' || value === '#Name?')) text = value;
@@ -509,10 +582,10 @@ export function layoutReport(def: ReportDef, data: ReportData, opts: LayoutOptio
           continue;
         }
         if (it.height <= 0) continue;
-        const back = rprop<string>(c, 'BackStyle') === 'normal' ? num(rprop(c, 'BackColor'), 0xffffff) : null;
-        const border = rprop<string>(c, 'BorderStyle') && rprop<string>(c, 'BorderStyle') !== 'transparent' ? num(rprop(c, 'BorderColor'), 0) : null;
+        const back = cp<string>(c, 'BackStyle') === 'normal' ? num(cp(c, 'BackColor'), 0xffffff) : null;
+        const border = cp<string>(c, 'BorderStyle') && cp<string>(c, 'BorderStyle') !== 'transparent' ? num(cp(c, 'BorderColor'), 0) : null;
         if (back !== null || border !== null) page!.prims.push({ k: 'rect', x, y: yy, w: c.width, h: it.height, fill: back, stroke: border, width: 15 });
-        const font = (rprop<FontValue>(c, 'Font') ?? REPORT_FONT) as FontValue;
+        const font = (cp<FontValue>(c, 'Font') ?? REPORT_FONT) as FontValue;
         let align = String(rprop<string>(c, 'TextAlign') ?? 'general') as TextAlign | 'general';
         if (align === 'general') {
           const v = it.value;
@@ -521,7 +594,7 @@ export function layoutReport(def: ReportDef, data: ReportData, opts: LayoutOptio
         if (it.lines?.some(l => l !== '')) {
           page!.prims.push({
             k: 'text', x: x + PAD_X, y: yy + PAD_Y, w: Math.max(0, c.width - 2 * PAD_X), h: Math.max(0, it.height - 2 * PAD_Y), lines: it.lines,
-            font, color: num(rprop(c, 'ForeColor'), 0), align, lineHeight: lineHeight(font),
+            font, color: num(cp(c, 'ForeColor'), 0), align, lineHeight: lineHeight(font),
           });
         }
       }
@@ -530,48 +603,54 @@ export function layoutReport(def: ReportDef, data: ReportData, opts: LayoutOptio
     // -- pages --
     const pageBandShown = (on: string): boolean =>
       on === 'all' || (on === 'notWithRH' && !pageHasRH) || (on === 'notWithRF' && !pageHasRF) || (on === 'notWithRHF' && !pageHasRH && !pageHasRF);
-    const finishPage = () => {
+    const event = (band: Band): BandEvent => ({
+      sectionId: band.section.id, page: page?.number ?? 1, pages: totalPages, row: band.row >= 0 ? rows[band.row] : null,
+      value: n => env(band, true, new Set()).name(n),
+    });
+    function* finishPage(): Generator<Req, void, boolean | void | undefined> {
       if (!page) return;
-      if (pf.enabled && pf.visible && pageBandShown(def.props.PageFooter)) {
+      if (shown(pf) && pageBandShown(def.props.PageFooter)) {
         const band: Band = { section: pf, row: lastRow, scope: all };
-        if (hooks.format?.('pageFooter', { page: page.number, row: lastRow >= 0 ? rows[lastRow] : null }) !== false) {
-          draw(measure(band, false), band, pageH - p.marginBottom - pfH);
+        if ((yield { t: 'format', e: event(band) }) !== false && shown(pf)) {
+          const m = measure(band, false);
+          if ((yield { t: 'print', e: event(band) }) !== false) draw(m, band, pageH - p.marginBottom - pfH);
         }
       }
-    };
+      yield { t: 'page', page: page.number, pages: totalPages };
+    }
     let lastRow = rows.length ? 0 : -1;
-    const startPage = (withPageHeader: boolean) => {
-      finishPage();
+    function* startPage(withPageHeader: boolean): Generator<Req, void, boolean | void | undefined> {
+      yield* finishPage();
       page = { number: pages.length + 1, width: pageW, height: pageH, prims: [] };
       pages.push(page);
       y = top;
       contentOnPage = false;
       pageHasRH = false;
       pageHasRF = false;
-      if (withPageHeader) placePageHeader();
+      if (withPageHeader) yield* placePageHeader();
       // a group continuing on this page: its header again where Repeat Section is on
       for (const h of openHeaders) {
-        if (h && h.section.repeatSection && h.section.enabled && h.section.visible) {
+        if (h && h.section.repeatSection && shown(h.section)) {
           const m = measure(h, true);
           draw(m, h, y);
           y += m.height;
         }
       }
-    };
-    const placePageHeader = () => {
-      if (!page || !ph.enabled || !ph.visible || !pageBandShown(def.props.PageHeader)) return;
+    }
+    function* placePageHeader(): Generator<Req, void, boolean | void | undefined> {
+      if (!page || !shown(ph) || !pageBandShown(def.props.PageHeader)) return;
       const band: Band = { section: ph, row: lastRow, scope: all };
-      if (hooks.format?.('pageHeader', { page: page.number, row: lastRow >= 0 ? rows[lastRow] : null }) === false) return;
+      if ((yield { t: 'format', e: event(band) }) === false || !shown(ph)) return;
       const m = measure(band, false);
-      draw(m, band, y);
+      if ((yield { t: 'print', e: event(band) }) !== false) draw(m, band, y);
       y += m.height;
-    };
+    }
 
     const heightOf = (from: number, to: number): number => {
       let h = 0;
       for (let i = from; i < to && i < bands.length; i++) {
         const b = bands[i];
-        if (b.section.enabled && b.section.visible) h += measure(b, true).height;
+        if (shown(b.section)) h += measure(b, true).height;
       }
       return h;
     };
@@ -590,16 +669,16 @@ export function layoutReport(def: ReportDef, data: ReportData, opts: LayoutOptio
         }
       }
       const isRH = sec.kind === 'reportHeader';
-      if (sec.enabled && sec.visible) {
+      if (shown(sec)) {
         if (!page) {
           page = null;
-          startPage(!isRH);
+          yield* startPage(!isRH);
         }
         if (needNewPage || ((sec.forceNewPage === 'before' || sec.forceNewPage === 'beforeAndAfter') && contentOnPage)) {
-          startPage(true);
+          yield* startPage(true);
           needNewPage = false;
         }
-        if (hooks.format?.(sec.id, { page: page!.number, row: band.row >= 0 ? rows[band.row] : null }) !== false) {
+        if ((yield { t: 'format', e: event(band) }) !== false && shown(sec)) {
           const m = measure(band, true);
           // Keep Together for a group: the whole group (or its header and first detail) on one page when it can be
           if (band.startLevel !== undefined && contentOnPage) {
@@ -608,15 +687,15 @@ export function layoutReport(def: ReportDef, data: ReportData, opts: LayoutOptio
             if (end !== undefined) {
               const need = heightOf(i, end);
               const fresh = limit() - top - (ph.enabled ? ph.height : 0);
-              if (y + need > limit() && need <= fresh) startPage(true);
+              if (y + need > limit() && need <= fresh) yield* startPage(true);
             }
           }
-          if (y + m.height > limit() && contentOnPage) startPage(true);
+          if (y + m.height > limit() && contentOnPage) yield* startPage(true);
           const real = measure(band, false);
-          draw(real, band, y);
+          if ((yield { t: 'print', e: event(band) }) !== false) draw(real, band, y);
           y += real.height;
           contentOnPage = true;
-          if (isRH) { pageHasRH = true; placePageHeader(); }
+          if (isRH) { pageHasRH = true; yield* placePageHeader(); }
           if (sec.kind === 'reportFooter') pageHasRF = true;
           if (sec.forceNewPage === 'after' || sec.forceNewPage === 'beforeAndAfter') needNewPage = true;
         }
@@ -626,13 +705,13 @@ export function layoutReport(def: ReportDef, data: ReportData, opts: LayoutOptio
       // a group without a footer closes where the next group (or the report footer) starts
       if (sec.kind === 'groupHeader') for (let L = band.startLevel! + 1; L < G; L++) openHeaders[L] = null;
     }
-    if (!page) startPage(true);
-    finishPage();
+    if (!page) yield* startPage(true);
+    yield* finishPage();
     return pages;
-  };
+  }
 
-  let pages = run(0);
-  if (readsPages) pages = run(pages.length);
+  let pages = yield* run(0);
+  if (readsPages) pages = yield* run(pages.length);
   return { pages, noData: rows.length === 0, ...base };
 }
 

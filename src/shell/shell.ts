@@ -104,6 +104,10 @@ export class Shell {
         dataChanged: () => { for (const d of this.tableWindows.values()) void d.refresh().catch(e => this.showError(e)); },
         quit: () => void this.exit(),
         showDatabaseWindow: () => this.showDatabaseWindow(),
+        openReport: (name, view, o) => this.reports.openReport(name, view, o.where, o),
+        closeReport: async name => this.reports.closeReport(name),
+        openReports: () => this.reports.openReports(),
+        outputReport: (name, path) => this.reports.outputPdf(name, path),
       },
     });
     this.forms = new FormDesigns({
@@ -129,6 +133,8 @@ export class Shell {
       },
       queryBuilder: sql => this.queryBuilder(sql),
       openQuery: name => void this.openQueryDesign(name),
+      // a report with event procedures runs them in the program (started for it when none runs)
+      withCode: (rep, body) => this.workspace.withReport(rep, body),
     });
     // with no program running, a line starts one (CurrentDb, DoCmd, DLookup and the modules' functions work)
     this.immediate = createImmediateWindow(this.layout.immediateHost, () => this.workspace.immediateTarget() as RunSession | null, () => this.workspace.ide.project,
