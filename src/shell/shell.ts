@@ -31,6 +31,7 @@ import type { RunSession } from '@vb/run/session';
 import { openQueryDesign, type QueryDesign } from '../query/design/queryDesign';
 import { FormDesigns } from '../forms/design/formShell';
 import { FD_ICONS } from '../forms/design/formIcons';
+import { ReportShell, type ReportView } from '../reports/reportShell';
 import { exportSelected, importExternalData, type Changed, type ImportExportContext } from '../importExport';
 import './shell.css';
 
@@ -58,6 +59,8 @@ export class Shell {
   private relationships: RelationshipsWindow | null = null;
   /** Form Design windows, the Form Wizard and AutoForm. */
   readonly forms: FormDesigns;
+  /** Print Preview windows, the Report Wizard and AutoReport. */
+  readonly reports: ReportShell;
   private dbWindow: DatabaseWindow | null = null;
   private tableWindows = new Map<string, Datasheet>();
   /** Open Table Design windows by lower-case table name ('' keys are new, unsaved tables). */
@@ -100,6 +103,13 @@ export class Shell {
       formsChanged: () => this.showDatabaseWindowCategory('form'),
       queryBuilder: sql => this.queryBuilder(sql),
       openQuery: name => void this.openQueryDesign(name),
+      showError: e => void this.showError(e),
+    });
+    this.reports = new ReportShell({
+      mdiHost: this.layout.mdiHost, backend,
+      vdb: () => this.vdb, schema: () => this.schema, queries: () => this.queries,
+      offset: () => this.tableWindows.size + this.designWindows.size + this.queryDesigns.size + this.forms.windows.length + this.reports.windows,
+      reportsChanged: () => this.showDatabaseWindowCategory('report'),
       showError: e => void this.showError(e),
     });
     // with no program running, a line starts one (CurrentDb, DoCmd, DLookup and the modules' functions work)
@@ -175,6 +185,10 @@ export class Shell {
           { label: '&Form', action: () => void this.create('form', 'design'), enabled: hasDb },
           { label: '&AutoForm', action: () => void this.autoForm(), enabled: hasDb },
           { label: '&Report', action: () => void this.create('report', 'design'), enabled: hasDb },
+          { label: 'AutoRe&port', submenu: [
+            { label: 'AutoReport: &Columnar', action: () => void this.autoReport('columnar'), enabled: hasDb },
+            { label: 'AutoReport: &Tabular', action: () => void this.autoReport('tabular'), enabled: hasDb },
+          ], enabled: hasDb },
           { label: '&Module', action: () => void this.create('module', 'design'), enabled: hasDb },
         ],
       },
@@ -300,6 +314,7 @@ export class Shell {
     this.tableWindows.clear();
     this.relationships?.win.close();
     this.forms.closeAll();
+    this.reports.closeAll();
     for (const d of this.designWindows) d.design.win.close();
     this.designWindows.clear();
     this.dbWindow?.dispose();
@@ -357,6 +372,7 @@ export class Shell {
     }
     if (cat === 'query') { await this.runSavedQuery(name); return; }
     if (cat === 'form') { await this.openForm(name); return; }
+    if (cat === 'report') { await this.openReport(name); return; }
     await this.notYet(COMING[cat]);
   }
 
@@ -368,6 +384,28 @@ export class Shell {
     if (!this.vdb) return;
     try {
       await this.workspace.openForm(name, opts);
+    } catch (e) {
+      await this.showError(e);
+    }
+  }
+
+  /** Opens report `name`: Print Preview (default), printed at once ('normal') or Design. Used by the Database Window and
+   *  DoCmd.OpenReport (`where`: a Jet WHERE condition without the keyword). */
+  async openReport(name: string, view: ReportView = 'preview', where?: string): Promise<void> {
+    if (!this.vdb) return;
+    try {
+      await this.reports.openReport(name, view, where);
+    } catch (e) {
+      await this.showError(e);
+    }
+  }
+
+  /** Insert > AutoReport: over the table or query selected in the Database Window, or one the user picks. */
+  private async autoReport(kind: 'columnar' | 'tabular'): Promise<void> {
+    const w = this.dbWindow;
+    const src = w && (w.currentCategory === 'table' || w.currentCategory === 'query') ? w.selectedName : null;
+    try {
+      await this.reports.autoReport(kind, src);
     } catch (e) {
       await this.showError(e);
     }
@@ -480,6 +518,7 @@ export class Shell {
     if (cat === 'table') { await this.openDesign(name); return; }
     if (cat === 'query') { await this.openQueryDesign(name); return; }
     if (cat === 'form') { await this.forms.design(name); return; }
+    if (cat === 'report') { await this.reports.design(name).catch(e => this.showError(e)); return; }
     await this.notYet(COMING[cat]);
   }
 
@@ -500,6 +539,8 @@ export class Shell {
     if (cat === 'table' && how === 'wizard') { await this.openTableWizard(); return; }
     if (cat === 'form' && how === 'design') { await this.forms.design(null); return; }
     if (cat === 'form' && how === 'wizard') { await this.forms.wizard().catch(e => this.showError(e)); return; }
+    if (cat === 'report' && how === 'wizard') { await this.reports.wizard().catch(e => this.showError(e)); return; }
+    if (cat === 'report' && how === 'design') { await this.reports.design(null).catch(e => this.showError(e)); return; }
     await this.notYet(how === 'wizard' ? `The ${cat} wizard` : COMING[cat]);
   }
 
@@ -622,6 +663,7 @@ export class Shell {
       return;
     }
     if (cat === 'form') this.forms.removed(name);
+    if (cat === 'report') this.reports.removed(name);
     await this.vdb.deleteObject(cat, name);
   }
 
@@ -643,6 +685,7 @@ export class Shell {
     if (cat === 'form') await this.workspace.flush();
     await this.vdb.renameObject(cat, from, to);
     if (cat === 'form') this.forms.renamed(from, to);
+    if (cat === 'report') this.reports.renamed(from, to);
   }
 
   /** File > Get External Data / Export (src/importExport): what they add shows up in the Database Window. */

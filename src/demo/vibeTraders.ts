@@ -11,6 +11,7 @@ import type { Relationship } from '../schema/relationshipTypes';
 import { QueryStore } from '../query/queryStore';
 import { newField, type FieldDef, type TableDef } from '../schema/types';
 import { createVibeTradersForms } from './vibeTradersForms';
+import { createVibeTradersReports } from './vibeTradersReports';
 
 // -- random -------------------------------------------------------------------------------------------------------------
 
@@ -476,5 +477,5 @@ export async function createVibeTraders(vdb: VdbFile): Promise<void> {
 
   await vdb.saveObject('module', 'Utility Functions', UTILITY_FUNCTIONS);
   await createVibeTradersForms(vdb);
-  // Reports (Invoice, Sales by Category ...) go here once phase 8 exists.
+  await createVibeTradersReports(vdb);
 }
