@@ -6,7 +6,6 @@ name: Release
 on:
   push:
     tags: ['v*']
-    branches: [release-packaging]   # TEMP: verification run
   workflow_dispatch:
 
 concurrency:
