@@ -31,7 +31,7 @@
 
 .dbw-list {
   flex: 1; min-width: 0; overflow: auto; background: #fff; box-shadow: var(--w98-sunken); padding: 3px;
-  box-sizing: border-box; outline: none; align-content: flex-start;
+  box-sizing: border-box; outline: none; align-content: flex-start; user-select: none; -webkit-user-select: none;
 }
 .dbw-row { display: flex; align-items: center; gap: 4px; padding: 1px 2px; white-space: nowrap; cursor: default; }
 .dbw-icon { flex: none; width: 16px; height: 16px; display: inline-flex; }

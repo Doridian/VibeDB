@@ -1387,7 +1387,7 @@ export class FormRuntime {
       try {
         await this.data.remove(this.cur, this.cur + 1);
       } catch (e) {
-        await this.message(this.data.errorText(e));
+        await this.message(this.data.errorText(e, true));
         return false;
       }
       await this.fire('Form', 'AfterDelConfirm', 0);

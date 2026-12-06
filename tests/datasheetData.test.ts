@@ -120,6 +120,13 @@ describe.each(BACKENDS)('DatasheetData on %s', (_name, make) => {
     expect(await msg(d.update(0, { Code: 'WAYTOOLONG' }))).toMatch(/'Code' field isn't valid/);
   });
 
+  it('words a foreign key failure for deleting like Access, not as raw SQLite text', async () => {
+    const d = await DatasheetData.open(vdb, store, 'People');
+    const e = new Error('3201|FOREIGN KEY constraint failed');
+    expect(d.errorText(e, true)).toBe('The record cannot be deleted or changed because a related table includes related records.');
+    expect(d.errorText(e)).toMatch(/related record is required/);
+  });
+
   it('shows and takes lookup text', async () => {
     const d = await DatasheetData.open(vdb, store, 'People');
     const city = 4, size = 5;

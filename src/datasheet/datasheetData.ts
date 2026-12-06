@@ -498,7 +498,7 @@ export class DatasheetData {
   }
 
   /** A database error as the message the user sees, naming the field (UNIQUE, NOT NULL, CHECK, foreign keys). */
-  errorText(e: unknown): string {
+  errorText(e: unknown, deleting = false): string {
     const { number, message } = parseDbError(e);
     const caption = (name: string) => {
       const f = this.def.fields.find(x => lc(x.name) === lc(name));
@@ -513,6 +513,11 @@ export class DatasheetData {
     if (number === 3314) {
       const m = /constraint failed:\s*(.+)$/i.exec(message);
       return m ? `You must enter a value in the ${cols(m[1])} field.` : message;
+    }
+    if (number === 3201 || (number === 3317 && /foreign key/i.test(message))) {
+      return deleting
+        ? 'The record cannot be deleted or changed because a related table includes related records.'
+        : 'You cannot add or change a record because a related record is required in another table.';
     }
     if (number === 3317) {
       if (/foreign key/i.test(message)) return 'You cannot add or change a record because a related record is required in another table.';
