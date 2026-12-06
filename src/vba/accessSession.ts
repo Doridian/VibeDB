@@ -145,6 +145,12 @@ export class AccessSession extends RunSession implements AccessApp {
   /** Every open form, subforms too (in the order they opened). */
   private allOpen: FormRuntime[] = [];
 
+  /** DoCmd.CancelEvent: the innermost running event that can be cancelled (error 2046 when there is none). */
+  cancelEvent(): void {
+    for (let i = this.runStack.length - 1; i >= 0; i--) if (this.runStack[i].cancelEvent()) return;
+    throw new VBRuntimeError(2046, "The command or action 'CancelEvent' isn't available now.");
+  }
+
   currentForm(): FormRuntime | undefined {
     for (let i = this.runStack.length - 1; i >= 0; i--) {
       let f: FormRuntime | null = this.runStack[i];
@@ -230,6 +236,7 @@ export class AccessSession extends RunSession implements AccessApp {
       error: e => fc.error(e),
       offset: () => this.openForms.length,
       activated: rt => { if (!rt.parent) this.lastActive = rt; },
+      warnings: () => this.warnings,
     };
   }
 

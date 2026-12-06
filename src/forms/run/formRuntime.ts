@@ -11,10 +11,10 @@ import { createMdiWindow, type MdiWindow } from '@vb/ui98/mdiWindow';
 import { h } from '@vb/ui98/dom';
 import { renderControl, type ControlView } from '@vb/controls/render';
 import { vbColorToCss } from '@vb/model/colors';
-import type { ControlDef } from '@vb/model/types';
+import type { ControlDef, PropValue } from '@vb/model/types';
 import type { VBObject } from '@vb/lang/host';
 import { formatValue } from '@vb/lang/builtins/format';
-import { Empty, Null, VBRef, toBool, toStr, type VBValue } from '@vb/lang/values';
+import { Empty, Null, VBRef, toBool, toNumber, toStr, type VBValue } from '@vb/lang/values';
 import { toDb, toVB } from '@vb/run/data/dbValues';
 import type { DbValue } from '../../backend/vdbApi';
 import type { DatasheetData } from '../../datasheet/datasheetData';
@@ -34,6 +34,7 @@ import { aggregateSql } from './calc';
 import { applyScope, openRecordSource, splitFields } from './formRecords';
 import type { CalcInfo, PreparedModule } from './formModule';
 import { ControlObj, FormObject } from './formObjects';
+const TAB_STRIP = 330;   // twips: the tab headers of a Tab Control (as in Form Design)
 import { toVbControl } from './toVb';
 import './formRuntime.css';
 
@@ -66,6 +67,8 @@ export interface FormEnv {
   offset(): number;
   /** The form's window became the active one. */
   activated?(rt: FormRuntime): void;
+  /** DoCmd.SetWarnings: false silences the confirmations. */
+  warnings(): boolean;
 }
 
 export interface OpenFormOptions {
@@ -165,6 +168,7 @@ export class FormRuntime {
         value: Null, pending: null, over: {}, view: null, vb: null, list: null, obj: null as unknown as ControlObj, group: null,
       };
       ctl.obj = new ControlObj(this, ctl);
+      if (c.type === 'TabControl') ctl.value = 0;
       this.ctls.push(ctl);
       this.byName.set(lc(c.name), ctl);
     }
@@ -185,16 +189,33 @@ export class FormRuntime {
     return p;
   }
 
+  /** The events whose procedures run now, innermost last; `cancel` is the Cancel argument of a cancellable one. */
+  private running: { cancel: VBRef | null }[] = [];
+
   private async fire(obj: string, event: string, ...args: VBValue[]): Promise<VBRef[]> {
+    return this.fireOne(false, obj, event, args);
+  }
+  private async fireOne(cancellable: boolean, obj: string, event: string, args: VBValue[]): Promise<VBRef[]> {
     const refs = args.map(a => new VBRef(a));
     const proc = `${obj}_${event}`;
     this.trace.push(proc);
-    if (!this.closed && this.env.hasProc(this, proc)) await this.env.fire(this, proc, refs);
+    if (!this.closed && this.env.hasProc(this, proc)) {
+      this.running.push({ cancel: cancellable ? refs[0] : null });
+      try { await this.env.fire(this, proc, refs); } finally { this.running.pop(); }
+    }
     return refs;
   }
   private async fireCancel(obj: string, event: string, ...more: VBValue[]): Promise<boolean> {
-    const [cancel] = await this.fire(obj, event, 0, ...more);
+    const [cancel] = await this.fireOne(true, obj, event, [0, ...more]);
     return toBool(cancel.value);
+  }
+
+  /** DoCmd.CancelEvent: cancels the cancellable event whose procedure runs (false when there is none). */
+  cancelEvent(): boolean {
+    const e = this.running[this.running.length - 1];
+    if (!e?.cancel) return false;
+    e.cancel.value = true;
+    return true;
   }
 
   // -- opening -------------------------------------------------------------------------------------------------------
@@ -318,10 +339,20 @@ export class FormRuntime {
       this.root.classList.add('vfr-sub');
     } else {
       const off = this.env.offset();
+      // AutoResize: the window fits the form; without it the window has a default size
+      const fitW = Math.max(220, Math.min(width + 24, 900));
+      const fitH = Math.max(120, Math.min(height + (this.props.NavigationButtons ? 22 : 0) + 34, 640));
+      const [winW, winH] = this.props.AutoResize === false ? [Math.max(fitW, 480), Math.max(fitH, 320)] : [fitW, fitH];
+      const host = this.env.mdiHost;
+      let x = 30 + off * 22, y = 30 + off * 22;
+      if (this.props.AutoCenter && host.clientWidth > 0 && host.clientHeight > 0) {
+        x = Math.max(0, Math.round((host.clientWidth - winW) / 2));
+        y = Math.max(0, Math.round((host.clientHeight - winH) / 2));
+      }
       this.win = createMdiWindow(this.env.mdiHost, {
-        title: this.caption, icon: iconUrl(ICONS.form), x: 30 + off * 22, y: 30 + off * 22,
-        width: Math.max(220, Math.min(width + 24, 900)), height: Math.max(120, Math.min(height + (this.props.NavigationButtons ? 22 : 0) + 34, 640)), resizable: true,
+        title: this.caption, icon: iconUrl(ICONS.form), x, y, width: winW, height: winH, resizable: this.props.BorderStyle === 'sizable',
       });
+      this.chrome();
       this.win.body.classList.add('vfr-body');
       this.win.body.append(this.root);
       this.win.onClose = () => this.requestClose();
@@ -332,12 +363,12 @@ export class FormRuntime {
       });
       this.env.activated?.(this);
       const mode = this.opts.windowMode;
-      if (mode === 'dialog') {
-        // modal: a veil over the other windows of the MDI area until the form is closed or hidden
+      if (this.isModal) {
+        // modal (acDialog or the Modal property): a veil over the other windows of the MDI area until the form is closed or hidden
         this.veil = h('div', { class: 'vfr-veil' });
         this.env.mdiHost.append(this.veil);
         this.win.el.classList.add('vfr-dialog');
-      }
+      } else if (this.props.PopUp) this.win.el.classList.add('vfr-popup');   // stays above the other windows
       if (mode === 'hidden') this.setVisible(false);
     }
     if (this.view === 'datasheet') { this.buildDatasheet(); return; }
@@ -373,7 +404,7 @@ export class FormRuntime {
     if (this.props.RecordSelectors) el.append(h('div', { class: 'vfr-selector vfr-selector-blank' }));
     el.append(surface);
     this.sectionEls.set(kind, surface);
-    for (const ctl of this.ctls) if (ctl.c.section === kind) this.mountLive(ctl, surface);
+    for (const ctl of this.ctlsIn(kind)) this.mountLive(ctl, surface);
     return el;
   }
 
@@ -393,27 +424,97 @@ export class FormRuntime {
       el.append(sel);
     }
     el.append(surface);
-    if (live) { this.sectionEls.set('detail', surface); for (const ctl of this.ctls) if (ctl.c.section === 'detail') this.mountLive(ctl, surface); }
+    if (live) { this.sectionEls.set('detail', surface); for (const ctl of this.ctlsIn('detail')) this.mountLive(ctl, surface); }
     else this.mountStatic(row, surface, el);
     return el;
   }
 
-  private vbParent(ctl: Ctl): { dx: number; dy: number; parentId: string | null } {
+  /** The pages of a Tab Control in PageIndex order. */
+  pagesOf(tab: FormControl): FormControl[] {
+    return this.def.controls.filter(p => p.type === 'Page' && p.parentId === tab.id)
+      .sort((a, b) => Number(a.props['PageIndex'] ?? 0) - Number(b.props['PageIndex'] ?? 0));
+  }
+
+  /** What VibeBasic's parent of a control is: an option group's frame or a tab control (one of its pages, `tab`). */
+  private vbParent(ctl: Ctl): { dx: number; dy: number; parentId: string | null; tab?: number } {
     const p = ctl.c.parentId ? this.def.controls.find(x => x.id === ctl.c.parentId) : undefined;
     if (p?.type === 'OptionGroup') return { dx: p.left, dy: p.top, parentId: p.id };
+    if (p?.type === 'Page') {
+      const tab = this.def.controls.find(x => x.id === p.parentId);
+      if (tab?.type === 'TabControl') return { dx: tab.left, dy: tab.top, parentId: tab.id, tab: Math.max(0, this.pagesOf(tab).indexOf(p)) };
+    }
     return { dx: 0, dy: 0, parentId: null };
   }
 
+  /** How deep a control is nested (containers are mounted before what they hold). */
+  private depthOf(c: FormControl): number {
+    let n = 0;
+    for (let p = c.parentId; p && n < 20; n++) p = this.def.controls.find(x => x.id === p)?.parentId ?? null;
+    return n;
+  }
+  private ctlsIn(kind: SectionKind): Ctl[] {
+    return this.ctls.filter(c => c.c.section === kind).sort((a, b) => this.depthOf(a.c) - this.depthOf(b.c));
+  }
+
+  /** The properties of a Tab Control's view: its pages as tabs. */
+  private tabProps(ctl: Ctl): Record<string, PropValue> {
+    const pages = this.pagesOf(ctl.c);
+    const cap = (p: FormControl) => String(this.pageProp(p, 'Caption') ?? p.name);
+    const flags = (n: string) => pages.map(p => (this.pageProp(p, n) === false ? '0' : '1'));
+    const cur = Math.min(Math.max(0, Number(ctl.value) || 0), Math.max(0, pages.length - 1));
+    return {
+      Tabs: Math.max(1, pages.length), TabCaption: pages.length ? pages.map(cap) : ['Page'], Caption: pages.length ? cap(pages[cur]) : 'Page', Tab: cur,
+      TabsPerRow: 99, Style: 1, TabHeight: TAB_STRIP, TabVisible: flags('Visible'), TabEnabled: flags('Enabled'),
+    };
+  }
+
+  private pageOver = new Map<string, Record<string, FormPropValue>>();
+  pageProp(p: FormControl, name: string): FormPropValue | undefined {
+    const o = this.pageOver.get(p.id);
+    if (o && name in o) return o[name];
+    return prop(p, name);
+  }
+  setPageProp(tab: Ctl, p: FormControl, name: string, v: FormPropValue): void {
+    this.pageOver.set(p.id, { ...this.pageOver.get(p.id), [name]: v });
+    tab.view?.update(this.tabProps(tab) as never);
+  }
+
+  /** Is the control on a Tab Control page that is not the selected one? */
+  onHiddenPage(ctl: Ctl): boolean {
+    for (let c: FormControl | undefined = ctl.c; c?.parentId;) {
+      const parent: FormControl | undefined = this.def.controls.find(x => x.id === c!.parentId);
+      if (parent?.type === 'Page') {
+        const tab = this.ctls.find(x => x.c.id === parent.parentId);
+        const n = tab ? this.pagesOf(tab.c).length : 0;
+        if (tab && this.pagesOf(tab.c).indexOf(parent) !== Math.min(Number(tab.value) || 0, Math.max(0, n - 1))) return true;
+      }
+      c = parent;
+    }
+    return false;
+  }
+
+  /** Selects page `i` of a Tab Control (a click, or Value / Pages from code): Change fires when it moved. */
+  async selectPage(tab: Ctl, i: number): Promise<void> {
+    const n = this.pagesOf(tab.c).length;
+    if (!Number.isInteger(i) || i < 0 || i >= Math.max(1, n)) throw new Error('2113|The value you entered isn\'t valid for this field.');
+    if (Number(tab.value) === i) { tab.view?.update(this.tabProps(tab) as never); return; }
+    tab.value = i;
+    tab.view?.update(this.tabProps(tab) as never);
+    this.refreshAll();
+    await this.run(() => this.fire(tab.name, 'Change'));
+  }
+
   private mountLive(ctl: Ctl, surface: HTMLElement): void {
-    const { dx, dy, parentId } = this.vbParent(ctl);
-    const vb = toVbControl(ctl.c, dx, dy, parentId);
+    const { dx, dy, parentId, tab } = this.vbParent(ctl);
+    const vb = toVbControl(ctl.c, dx, dy, parentId, ctl.c.type === 'TabControl' ? this.tabProps(ctl) : {});
     if (!vb) return;
+    if (tab !== undefined) vb.tab = tab;
     ctl.vb = vb;
     const view = renderControl(vb, 'run', ref => ref.asset);
     ctl.view = view;
     view.el.style.position = 'absolute';
     const parentView = parentId ? this.ctls.find(x => x.c.id === parentId)?.view : null;
-    (parentView?.childHost ?? surface).append(view.el);
+    (parentView?.childHostFor?.(vb) ?? parentView?.childHost ?? surface).append(view.el);
     this.wire(ctl, view);
   }
 
@@ -421,15 +522,16 @@ export class FormRuntime {
   private mountStatic(row: number, surface: HTMLElement, rowEl: HTMLElement): void {
     const values = this.data?.row(row);
     const views = new Map<string, ControlView>();
-    for (const ctl of this.ctls) {
-      if (ctl.c.section !== 'detail') continue;
-      const { dx, dy, parentId } = this.vbParent(ctl);
-      const vb = toVbControl(ctl.c, dx, dy, parentId, this.displayProps(ctl, values ? this.rowValue(ctl, row, values) : null, false));
+    for (const ctl of this.ctlsIn('detail')) {
+      const { dx, dy, parentId, tab } = this.vbParent(ctl);
+      const vb = toVbControl(ctl.c, dx, dy, parentId, { ...this.displayProps(ctl, values ? this.rowValue(ctl, row, values) : null, false), ...(ctl.c.type === 'TabControl' ? this.tabProps(ctl) : {}) });
       if (!vb) continue;
+      if (tab !== undefined) vb.tab = tab;
       const v = renderControl(vb, 'run', ref => ref.asset);
       v.el.style.position = 'absolute';
       if (v.inputEl) v.inputEl.tabIndex = -1;
-      (parentId ? views.get(parentId)?.childHost : surface)?.append(v.el);
+      const pv = parentId ? views.get(parentId) : null;
+      (pv?.childHostFor?.(vb) ?? pv?.childHost ?? surface).append(v.el);
       views.set(ctl.c.id, v);
       if (ctl.calc?.fn && values && ctl.c.type === 'TextBox') void this.calcForRow(ctl, values).then(val => v.update({ Text: this.textOf(ctl, val, false) }));
     }
@@ -579,6 +681,12 @@ export class FormRuntime {
       }
       void this.run(() => this.fire(ctl.name, 'Click'));
     });
+    if (type === 'TabControl') {
+      el.addEventListener('vbsstabclick', e => {
+        const i = Number((e as CustomEvent<{ index: number }>).detail?.index);
+        if (Number.isInteger(i) && i !== Number(ctl.value)) void this.selectPage(ctl, i).catch(err => this.env.error(err));
+      });
+    }
     el.addEventListener('dblclick', () => void this.run(() => this.fire(ctl.name, 'DblClick')));
     el.addEventListener('keydown', e => {
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); void this.run(async () => { if (ctl.pending) this.undoControl(ctl); else this.undoRecord(); }); }
@@ -645,7 +753,7 @@ export class FormRuntime {
 
   private tabOrder(): Ctl[] {
     return this.ctls
-      .filter(c => c.view?.inputEl && c.c.section === 'detail' && this.ctlProp(c, 'TabStop') !== false && this.ctlProp(c, 'Visible') !== false && this.ctlProp(c, 'Enabled') !== false
+      .filter(c => c.view?.inputEl && c.c.section === 'detail' && this.ctlProp(c, 'TabStop') !== false && this.ctlProp(c, 'Visible') !== false && this.ctlProp(c, 'Enabled') !== false && !this.onHiddenPage(c)
         && !['Label', 'Line', 'Rectangle', 'Image', 'OptionGroup', 'Subform'].includes(c.c.type))
       .sort((a, b) => (Number(prop(a.c, 'TabIndex') ?? 0) - Number(prop(b.c, 'TabIndex') ?? 0)) || (a.c.top - b.c.top) || (a.c.left - b.c.left));
   }
@@ -957,6 +1065,7 @@ export class FormRuntime {
   }
 
   setValueFromCode(ctl: Ctl, v: VBValue): void | Promise<void> {
+    if (ctl.c.type === 'TabControl') return this.selectPage(ctl, Math.trunc(toNumber(v)));
     if (ctl.calc) throw new Error('2448|You can\'t assign a value to this object.');
     if (ctl.field) {
       // a value set by code: the record is dirty at once (no Dirty event, as in the classic tool)
@@ -992,7 +1101,7 @@ export class FormRuntime {
 
   async setFocusFromCode(ctl: Ctl): Promise<void> {
     const el = ctl.view?.inputEl;
-    if (!el) throw new Error('2110|VibeDB can\'t move the focus to the control.');
+    if (!el || this.onHiddenPage(ctl) || this.ctlProp(ctl, 'Visible') === false) throw new Error('2110|VibeDB can\'t move the focus to the control.');
     el.focus();
   }
 
@@ -1023,7 +1132,59 @@ export class FormRuntime {
     for (const w of this.hideWaiters.splice(0)) w();
   }
 
+  /** Opened with acDialog: the code that opened it waits until it is hidden or closed. */
   get isDialog(): boolean { return this.opts.windowMode === 'dialog'; }
+  /** Blocks the rest of the MDI area while it is open: acDialog or the Modal property (not for a subform). */
+  get isModal(): boolean { return !this.parent && (this.opts.windowMode === 'dialog' || !!this.props.Modal); }
+
+  /** The title bar by BorderStyle, ControlBox, MinMaxButtons and CloseButton. */
+  private chrome(): void {
+    const win = this.win;
+    if (!win) return;
+    const bs = this.props.BorderStyle;
+    const bar = win.el.querySelector<HTMLElement>(':scope > .title-bar');
+    const controls = bar?.querySelector<HTMLElement>('.title-bar-controls');
+    if (bs === 'none') win.el.classList.add('vfr-noborder');
+    if (bs === 'dialog') win.el.classList.add('vfr-dialogborder');
+    if (!this.props.ControlBox || bs === 'none') win.el.classList.add('vfr-nocontrol');
+    const close = controls?.querySelector<HTMLElement>('.tb98-close');
+    if (close && !this.props.CloseButton) close.setAttribute('aria-disabled', 'true');
+    if (controls && close && this.props.ControlBox && this.props.MinMaxButtons && bs !== 'dialog' && bs !== 'none') {
+      const mk = (cls: string, title: string, fn: () => void) => {
+        const b = h('span', { class: `tb98-btn ${cls}`, role: 'button', title, 'aria-label': title });
+        b.addEventListener('mousedown', e => e.stopPropagation());
+        b.addEventListener('click', e => { e.stopPropagation(); fn(); });
+        return b;
+      };
+      controls.prepend(
+        mk('vfr-btn-min', 'Minimize', () => this.setWindowState(this.windowState === 'min' ? 'restore' : 'minimize')),
+        mk('vfr-btn-max', 'Maximize', () => this.setWindowState(this.windowState === 'max' ? 'restore' : 'maximize')),
+      );
+    }
+  }
+
+  private savedGeom: { left: string; top: string; width: string; height: string } | null = null;
+  get windowState(): 'normal' | 'min' | 'max' {
+    const c = this.win?.el.classList;
+    return c?.contains('vfr-max') ? 'max' : c?.contains('vfr-min') ? 'min' : 'normal';
+  }
+
+  /** Maximize / Minimize / Restore inside the MDI area (DoCmd.Maximize and the title bar buttons). */
+  setWindowState(how: 'maximize' | 'minimize' | 'restore'): void {
+    const el = this.win?.el, host = this.env.mdiHost;
+    if (!el) return;
+    const s = el.style;
+    if (how === 'restore') {
+      if (this.savedGeom) { Object.assign(s, this.savedGeom); this.savedGeom = null; }
+      el.classList.remove('vfr-max', 'vfr-min');
+      return;
+    }
+    if (!this.savedGeom) this.savedGeom = { left: s.left, top: s.top, width: s.width, height: s.height };
+    el.classList.toggle('vfr-max', how === 'maximize');
+    el.classList.toggle('vfr-min', how === 'minimize');
+    if (how === 'maximize') Object.assign(s, { left: '0px', top: '0px', width: `${host.clientWidth || 800}px`, height: `${host.clientHeight || 600}px` });
+    else Object.assign(s, { left: '0px', top: `${Math.max(0, (host.clientHeight || 600) - 22)}px`, width: '160px', height: '20px' });
+  }
 
   // -- DoCmd ---------------------------------------------------------------------------------------------------------
 
@@ -1217,9 +1378,9 @@ export class FormRuntime {
       if (!this.data || this.data.readOnly || !this.props.AllowDeletions) return false;
       if (this.isNewRecord) { this.undoRecord(); return false; }
       if (await this.fireCancel('Form', 'Delete')) return false;
-      const [cancel, response] = await this.fire('Form', 'BeforeDelConfirm', 0, 1);
+      const [cancel, response] = await this.fireOne(true, 'Form', 'BeforeDelConfirm', [0, 1]);
       if (toBool(cancel.value)) { await this.fire('Form', 'AfterDelConfirm', 2); return false; }
-      if (Number(response.value) !== 0) {
+      if (Number(response.value) !== 0 && this.env.warnings()) {   // SetWarnings False skips the confirmation
         const r = await this.env.msgBox('You are about to delete 1 record(s).\n\nIf you click Yes, you won\'t be able to undo this Delete operation.\nAre you sure you want to delete these records?', 4 + 48, 'VibeDB');
         if (r !== 6) { await this.fire('Form', 'AfterDelConfirm', 1); return false; }
       }
