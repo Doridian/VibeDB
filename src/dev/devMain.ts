@@ -66,6 +66,7 @@ async function main(): Promise<void> {
   if (new URLSearchParams(location.search).has('demo')) await createDemo(api);
   const root = document.getElementById('app') ?? document.body;
   const shell = new Shell(root, backend, api);
+  (window as unknown as { __shell: Shell }).__shell = shell;   // for Playwright
   backend.onQuitRequested(() => { void shell.closeDatabase().then(ok => (ok ? backend.quitApp() : undefined)); });
   await backend.showMainWindow();
   const start = decodeURIComponent(location.hash.slice(1));
