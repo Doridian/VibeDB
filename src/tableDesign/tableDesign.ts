@@ -26,7 +26,7 @@ export interface TableDesignOptions {
   /** Cascade position. */
   offset: number;
   /** After create/alter (the Database Window refreshes). */
-  onSaved(name: string): void;
+  onSaved(name: string, fieldRenames: Array<[string, string]>): void;
   /** The "Datasheet View" button (after saving). */
   openDatasheet(name: string): void;
   onError(e: unknown): void;
@@ -410,11 +410,12 @@ class TableDesignWindow implements TableDesign {
     if (this.saving) return false;
     this.saving = true;
     try {
+      const renames = this.model.isNew ? [] : this.model.fieldRenames();
       const result = await runSave(this.model, this.o.schema, this.prompts());
       if (result !== 'saved') return false;
       this.win.setTitle(`${this.model.name} : Table`);
       this.afterEdit();
-      this.o.onSaved(this.model.name);
+      this.o.onSaved(this.model.name, renames);
       return true;
     } finally {
       this.saving = false;

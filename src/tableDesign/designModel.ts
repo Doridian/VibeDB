@@ -52,6 +52,15 @@ export class DesignModel {
     this.baseline = this.snapshot();
   }
 
+  /** Fields that were renamed since the last load: [old name, new name] (their data and references follow). */
+  fieldRenames(): Array<[string, string]> {
+    const out: Array<[string, string]> = [];
+    for (const f of this.fields) {
+      if (f.sourceName && f.name.trim() && f.sourceName.toLowerCase() !== f.name.trim().toLowerCase()) out.push([f.sourceName, f.name.trim()]);
+    }
+    return out;
+  }
+
   /** An empty row: no name, no description and nothing changed from a fresh field (such rows are ignored on save). */
   isBlankRow(i: number): boolean {
     const f = this.fields[i];

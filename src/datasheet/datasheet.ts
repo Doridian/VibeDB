@@ -18,7 +18,9 @@ import { showFilterForm } from './filterFormDialog';
 import { showColumnsDialog } from './columnsDialog';
 import './datasheet.css';
 
-export interface DatasheetOptions { mdiHost: HTMLElement; vdb: VdbFile; schema: SchemaStore; table?: string; source?: DatasheetSource; offset: number; onError(e: unknown): void }
+export interface DatasheetOptions { mdiHost: HTMLElement; vdb: VdbFile; schema: SchemaStore; table?: string; source?: DatasheetSource; offset: number; onError(e: unknown): void;
+  /** The toolbar's Design View button (tables only): the shell puts Table Design in this window's place. */
+  openDesign?(): void }
 export interface Datasheet {
   win: MdiWindow;
   refresh(): Promise<void>;
@@ -88,6 +90,10 @@ export async function openDatasheet(o: DatasheetOptions): Promise<Datasheet> {
 
   const toolbarEl = h('div', { class: 'ds-toolbar' });
   toolbar = createToolbar(toolbarEl, [
+    ...(o.openDesign ? [
+      { icon: ICONS.design, title: 'Design View', action: () => void grid.run(async () => { if (await grid.leaveRecord()) o.openDesign!(); }) },
+      { separator: true as const },
+    ] : []),
     { icon: ICONS.save, title: 'Save Record (Shift+Enter)', action: cmd.save, enabled: () => grid.dirty },
     { separator: true },
     { icon: ICONS.sortAsc, title: 'Sort Ascending', action: cmd.sortAsc },
