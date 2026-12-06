@@ -304,14 +304,18 @@ export class VbaWorkspace {
   /** The forms' modules, read when a program starts (they are compiled with it). */
   private preparedForms = new Map<string, PreparedModule>();
   private startForm: { name: string; opts?: OpenFormOptions } | null = null;
+  private startAutoExec = false;
 
   private formsContext(vdb: VdbFile): FormsContext {
     const schema = new SchemaStore(vdb);
     const start = this.startForm ?? undefined;
     this.startForm = null;
+    const autoExec = this.startAutoExec;
+    this.startAutoExec = false;
     return {
       vdb, schema, queries: new QueryStore(vdb, schema), mdiHost: this.o.mdiHost, prepared: this.preparedForms,
       ...(start ? { startForm: start } : {}),
+      ...(autoExec ? { autoExec } : {}),
       error: e => this.o.onError?.(e),
     };
   }
@@ -369,6 +373,27 @@ export class VbaWorkspace {
     await this.loadFormModules(vdb);
     this.printed = false;
     this.startForm = { name, opts };
+    await this.run.start(false);
+  }
+
+  /** A standard module has a Public Sub or Function AutoExec (the program that runs at startup). */
+  hasAutoExec(): boolean {
+    return this.ide.project.modules.some(m => m.kind !== 'class' && /^[ \t]*(Public[ \t]+)?(Sub|Function)[ \t]+AutoExec\b/im.test(m.code));
+  }
+
+  /**
+   * Database startup (Tools > Startup...): a program starts that opens `form` (when given) and then runs AutoExec (when a
+   * standard module has one). Nothing happens when neither exists or a program already runs.
+   */
+  async runStartup(form: string | null): Promise<void> {
+    const vdb = this.requireDb();
+    const auto = this.hasAutoExec();
+    if ((!form && !auto) || this.ide.mode !== 'design') return;
+    await this.flush().catch(e => this.o.onError?.(e));
+    await this.loadFormModules(vdb);
+    this.printed = false;
+    this.startForm = form ? { name: form } : null;
+    this.startAutoExec = auto;
     await this.run.start(false);
   }
 

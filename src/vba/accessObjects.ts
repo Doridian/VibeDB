@@ -36,6 +36,8 @@ export interface ShellHooks {
   showResults(title: string, sql: string, params: DbValue[], columns?: ColumnLooks): Promise<void>;
   /** "Enter Parameter Value"; null when cancelled. */
   askParameter(name: string): Promise<string | null>;
+  /** DoCmd.SelectObject ..., True: brings the Database Window to the front (also when it is hidden). */
+  showDatabaseWindow?(): void;
   /** Data changed by an action query (open datasheets read again). */
   dataChanged?(): void;
   /** DoCmd.Quit / Application.Quit: closes the database (and the app). */
@@ -49,6 +51,10 @@ export interface AccessApp {
   openForm(name: string, opts?: OpenFormOptions): Promise<FormRuntime | null>;
   /** The form a DoCmd verb without a form name acts on: the one whose code runs, else the active window's. */
   currentForm(): FormRuntime | undefined;
+  /** DoCmd.CancelEvent. */
+  cancelEvent(): void;
+  /** Application.Run: a Public Sub or Function of a standard module by name (`Name` or `Module.Name`). */
+  runProcedureByName(name: string, args: VBValue[]): Promise<VBValue>;
   /** Screen.ActiveForm: the active form window. */
   screenForm(): FormRuntime | undefined;
   formNames(): Promise<string[]>;
@@ -82,7 +88,6 @@ function targetForm(app: AccessApp, type: VBValue | undefined, name: VBValue | u
 
 export class DoCmdObject implements VBObject {
   readonly vbTypeName = 'DoCmd';
-  private saved = new WeakMap<HTMLElement, { left: string; top: string; width: string; height: string }>();
   constructor(private readonly app: AccessApp) {}
 
   hasMember(): boolean { return false; }
@@ -140,13 +145,14 @@ export class DoCmdObject implements VBObject {
         return Empty;
       }
       case 'echo': return Empty;
-      case 'maximize': case 'minimize': case 'restore': this.size(lc(name)); return Empty;
+      case 'maximize': case 'minimize': case 'restore': this.size(lc(name) as 'maximize' | 'minimize' | 'restore'); return Empty;
       case 'selectobject': {
+        if (given(a[2]) && toBool(plain(a[2]))) { app.shell?.showDatabaseWindow?.(); return Empty; }   // InDatabaseWindow
         if (num(a[0], 2) === 2 && str(a[1])) findForm(app, str(a[1])).focusForm();
         return Empty;
       }
       case 'runcommand': return wrap(this.runCommand(num(a[0], 0)));
-      case 'cancelevent': return Empty;
+      case 'cancelevent': app.cancelEvent(); return Empty;
       case 'quit': {
         if (!app.shell) throw new VBRuntimeError(2046, 'The command or action \'Quit\' isn\'t available now.');
         const s = app.shell;
@@ -271,22 +277,8 @@ export class DoCmdObject implements VBObject {
   }
 
   /** Maximize / Minimize / Restore the active form's window inside the MDI area. */
-  private size(how: string, f = this.app.screenForm()): void {
-    const el = f?.win?.el;
-    const host = this.app.mdiHost;
-    if (!el || !host) return;
-    const s = el.style;
-    if (how === 'restore') {
-      const g = this.saved.get(el);
-      if (g) { Object.assign(s, g); this.saved.delete(el); }
-      el.classList.remove('vfr-max', 'vfr-min');
-      return;
-    }
-    if (!this.saved.has(el)) this.saved.set(el, { left: s.left, top: s.top, width: s.width, height: s.height });
-    el.classList.toggle('vfr-max', how === 'maximize');
-    el.classList.toggle('vfr-min', how === 'minimize');
-    if (how === 'maximize') Object.assign(s, { left: '0px', top: '0px', width: `${host.clientWidth || 800}px`, height: `${host.clientHeight || 600}px` });
-    else Object.assign(s, { left: '0px', top: `${Math.max(0, (host.clientHeight || 600) - 22)}px`, width: '160px', height: '20px' });
+  private size(how: 'maximize' | 'minimize' | 'restore', f = this.app.screenForm()): void {
+    f?.setWindowState(how);
   }
 }
 
@@ -416,7 +408,7 @@ export class ApplicationObject implements VBObject {
   readonly vbTypeName = 'Application';
   constructor(private readonly app: AccessApp, private readonly globals: (name: string) => VBObject | undefined) {}
   hasMember(name: string): boolean {
-    return ['name', 'version', 'visible', 'forms', 'screen', 'docmd', 'currentproject', 'usercontrol', 'reports'].includes(lc(name));
+    return ['name', 'version', 'visible', 'forms', 'screen', 'docmd', 'currentproject', 'usercontrol', 'reports', 'run'].includes(lc(name));
   }
   getMember(name: string, args: VBValue[]): VBValue {
     switch (lc(name)) {
@@ -436,6 +428,10 @@ export class ApplicationObject implements VBObject {
       case 'echo': case 'setoption': case 'refreshdatabasewindow': return Empty;
       case 'getoption': return Empty;
       case 'quit': return (this.globals('DoCmd') as VBObject).callMethod('Quit', []);
+      case 'run': {
+        if (!args.length) throw new VBRuntimeError(450);
+        return wrap(this.app.runProcedureByName(str(args[0]), args.slice(1).map(plain)));
+      }
       case 'syscmd': return sysCmd(this.app, args);
       case 'dlookup': case 'dcount': case 'dsum': case 'davg': case 'dmin': case 'dmax': case 'dfirst': case 'dlast':
         return domainAggregate(this.app.jet(), name, str(args[0]), str(args[1]), str(args[2]));

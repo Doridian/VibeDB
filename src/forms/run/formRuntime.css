@@ -31,3 +31,18 @@
 /* DoCmd.OpenForm ... acDialog: modal over the other windows of the MDI area. */
 .vfr-veil { position: absolute; inset: 0; z-index: 10000; background: transparent; }
 .mdi98.vfr-dialog { z-index: 10001 !important; }
+/* PopUp: above the other form windows (under a modal one); BorderStyle, ControlBox, MinMaxButtons. */
+.mdi98.vfr-popup { z-index: 5000 !important; }
+.mdi98.vfr-noborder { box-shadow: 0 0 0 1px #000; }
+.mdi98.vfr-noborder > .title-bar { display: none; }
+.mdi98.vfr-nocontrol > .title-bar .title-bar-controls, .mdi98.vfr-nocontrol > .title-bar .title-bar-icon { display: none; }
+.title-bar-controls { display: flex; }
+.title-bar-controls .vfr-btn-min, .title-bar-controls .vfr-btn-max { background-position: center; background-repeat: no-repeat; background-size: 8px 7px; }
+.title-bar-controls .vfr-btn-min {
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='8' height='7'><rect x='0' y='5' width='6' height='2' fill='black'/></svg>");
+}
+.title-bar-controls .vfr-btn-max {
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='8' height='7'><path d='M0 0h8v7H0z M1 2v4h6V2z' fill='black' fill-rule='evenodd'/></svg>");
+  margin-left: 2px;
+}
+.mdi98.vfr-min > .mdi98-body, .mdi98.vfr-min > .mdi98-grip { display: none; }

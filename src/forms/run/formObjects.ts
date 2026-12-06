@@ -4,6 +4,7 @@
 import type { VBObject } from '@vb/lang/host';
 import { VBRuntimeError } from '@vb/lang/errors';
 import { Empty, Nothing, Null, toBool, toNumber, toStr, type VBValue } from '@vb/lang/values';
+import type { FormControl } from '../formModel';
 import type { Ctl, FormRuntime } from './formRuntime';
 
 const lc = (s: string) => s.toLowerCase();
@@ -62,8 +63,8 @@ export class FormObject implements VBObject {
       case 'parent': return rt.parent ? (args.length ? rt.parent.obj.getMember('Controls', args) : rt.parent.obj) : Nothing;
       case 'visible': return rt.parent ? true : rt.visible;
       case 'openargs': return rt.openArgs;
-      case 'modal': return rt.isDialog;
-      case 'popup': return false;
+      case 'modal': return rt.isModal;
+      case 'popup': return !!rt.props.PopUp || rt.isModal;
       case 'currentview': return rt.props.DefaultView === 'datasheet' ? 2 : 1;
       case 'painting': return true;
       case 'hwnd': return 0;
@@ -151,7 +152,7 @@ const CTL_PROPS = new Set([
   'left', 'top', 'width', 'height', 'tag', 'listindex', 'listcount', 'column', 'itemdata', 'rowsource', 'form', 'defaultvalue',
   'controltype', 'parent', 'sourceobject', 'boundcolumn', 'columncount', 'selected', 'tabstop', 'statusbartext', 'controltiptext',
   'linkchildfields', 'linkmasterfields', 'fontbold', 'section', 'optionvalue', 'format', 'inputmask', 'limittolist', 'seltext',
-  'selstart', 'sellength',
+  'selstart', 'sellength', 'pages', 'pageindex',
 ]);
 const CONTROL_TYPE: Record<string, number> = {
   Label: 100, Rectangle: 101, Line: 102, Image: 103, CommandButton: 104, OptionButton: 105, CheckBox: 106, OptionGroup: 107,
@@ -192,6 +193,11 @@ export class ControlObj implements VBObject {
       case 'height': return c.c.height;
       case 'section': return ['detail', 'formHeader', 'formFooter', 'pageHeader', 'pageFooter'].indexOf(c.c.section);
       case 'seltext': case 'selstart': case 'sellength': return rt.selection(c, lc(name));
+      case 'pages': {
+        if (c.c.type !== 'TabControl') throw new VBRuntimeError(438);
+        const list = new PagesObject(rt, c);
+        return args.length ? list.getMember('Item', args) : list;
+      }
     }
     const v = rt.ctlProp(c, name);
     return v === undefined ? Empty : v === null ? Null : typeof v === 'object' ? Empty : v;
@@ -240,6 +246,58 @@ export class FieldObj implements VBObject {
     return this.rt.fieldValue(this.field);
   }
   setMember(_name: string, _args: VBValue[], value: VBValue): void | Promise<void> { return this.rt.setFieldFromCode(this.field, value); }
+  callMethod(): VBValue { throw new VBRuntimeError(438); }
+  peekMember(name: string): VBValue | undefined { try { return this.getMember(name); } catch { return undefined; } }
+}
+
+/** A Tab Control's Pages: Count and Item(index or name), also `Pages(i)`. */
+class PagesObject implements VBObject {
+  readonly vbTypeName = 'Pages';
+  readonly defaultMember = 'Item';
+  constructor(private readonly rt: FormRuntime, private readonly tab: Ctl) {}
+  private pages() { return this.rt.pagesOf(this.tab.c); }
+  hasMember(name: string): boolean { return ['item', 'count'].includes(lc(name)); }
+  getMember(name: string, args: VBValue[]): VBValue {
+    const pages = this.pages();
+    if (lc(name) === 'count') return pages.length;
+    if (!args.length) throw new VBRuntimeError(450);
+    const key = args[0];
+    const page = typeof key === 'string' ? pages.find(p => lc(p.name) === lc(key)) : pages[toNumber(key)];
+    if (!page) throw new VBRuntimeError(2465, `VibeDB can't find the field '${toStr(key)}' referred to in your expression.`);
+    return new PageObj(this.rt, this.tab, page);
+  }
+  setMember(): void { throw new VBRuntimeError(438); }
+  callMethod(name: string, args: VBValue[]): VBValue { return this.getMember(name, args); }
+  items(): VBObject[] { return this.pages().map(p => new PageObj(this.rt, this.tab, p)); }
+}
+
+/** One page: Name, Caption, PageIndex, Visible, Enabled. */
+class PageObj implements VBObject {
+  readonly vbTypeName = 'Page';
+  readonly defaultMember = 'Caption';
+  constructor(private readonly rt: FormRuntime, private readonly tab: Ctl, private readonly page: FormControl) {}
+  hasMember(name: string): boolean { return ['name', 'caption', 'pageindex', 'visible', 'enabled', 'controltype', 'parent'].includes(lc(name)); }
+  getMember(name: string): VBValue {
+    const rt = this.rt, p = this.page;
+    switch (lc(name)) {
+      case 'name': return p.name;
+      case 'caption': return String(rt.pageProp(p, 'Caption') ?? p.name);
+      case 'pageindex': return rt.pagesOf(this.tab.c).indexOf(p);
+      case 'visible': return rt.pageProp(p, 'Visible') !== false;
+      case 'enabled': return rt.pageProp(p, 'Enabled') !== false;
+      case 'controltype': return 124;
+      case 'parent': return this.tab.obj;
+    }
+    throw new VBRuntimeError(438);
+  }
+  setMember(name: string, _args: VBValue[], value: VBValue): void {
+    switch (lc(name)) {
+      case 'caption': this.rt.setPageProp(this.tab, this.page, 'Caption', toStr(value)); return;
+      case 'visible': this.rt.setPageProp(this.tab, this.page, 'Visible', toBool(value)); return;
+      case 'enabled': this.rt.setPageProp(this.tab, this.page, 'Enabled', toBool(value)); return;
+    }
+    throw new VBRuntimeError(438);
+  }
   callMethod(): VBValue { throw new VBRuntimeError(438); }
   peekMember(name: string): VBValue | undefined { try { return this.getMember(name); } catch { return undefined; } }
 }
