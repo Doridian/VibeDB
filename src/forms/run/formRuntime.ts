@@ -657,7 +657,11 @@ export class FormRuntime {
         const row = ctl.list.rows[Number(input.dataset.vbPick)];
         if (row) { void this.run(() => this.userChange(ctl, { value: row[ctl.list!.bound] }, true)); return; }
       }
-      void this.run(() => this.userChange(ctl, { text: input.value }, false));
+      const expanded = type === 'ComboBox' ? this.autoExpand(ctl, input, e) : null;
+      void this.run(() => this.userChange(ctl, { text: input.value }, false)).then(() => {
+        // the painted value must keep the completed tail selected, so the next keystroke replaces it
+        if (expanded && input.value === expanded.text) input.setSelectionRange(expanded.from, expanded.text.length);
+      });
     });
     el.addEventListener('change', e => {
       if (type !== 'ListBox' || e.target !== view.inputEl || !ctl.list) return;
@@ -742,6 +746,21 @@ export class FormRuntime {
       this.recordSelected = false;
       this.paintSelector();
       if (del) void this.deleteRecord().catch(err => this.env.error(err));
+      return;
+    }
+    if (e.ctrlKey && !e.altKey && (e.key === ';' || e.key === ':' || e.key === "'") && this.activeCtl?.field && this.activeCtl.view?.inputEl instanceof HTMLInputElement) {
+      // Ctrl+; today's date, Ctrl+: the time, Ctrl+' the same field of the previous record
+      e.preventDefault();
+      const ctl = this.activeCtl, input = ctl.view!.inputEl as HTMLInputElement, now = new Date();
+      let text: string | null = null;
+      if (e.key === ';') text = `${now.getMonth() + 1}/${now.getDate()}/${now.getFullYear()}`;
+      else if (e.key === ':') text = now.toLocaleTimeString('en-US');
+      else {
+        const prev = this.cur > 0 ? this.data?.row(this.cur - 1) : null;
+        const i = this.data && ctl.field ? this.data.fields.indexOf(ctl.field) : -1;
+        if (prev && i >= 0) text = this.textOf(ctl, prev[i] as VBValue, true);
+      }
+      if (text !== null) { input.value = text; void this.run(() => this.userChange(ctl, { text: text! }, false)); }
       return;
     }
     if (e.key === '-' && e.ctrlKey && !e.altKey) { e.preventDefault(); void this.deleteRecord().catch(err => this.env.error(err)); return; }
@@ -956,6 +975,29 @@ export class FormRuntime {
   }
 
   // -- editing -------------------------------------------------------------------------------------------------------
+
+  /**
+   * AutoExpand: typing in a combo box completes the text with the first list entry that starts with it, the added
+   * tail selected. Deleting, a text with a selection in the middle and an unknown prefix leave the text alone.
+   */
+  private autoExpand(ctl: Ctl, input: HTMLInputElement, e: Event): { text: string; from: number } | null {
+    if (this.ctlProp(ctl, 'AutoExpand') === false || !ctl.list) return null;
+    if (String((e as InputEvent).inputType ?? '').startsWith('delete')) return null;
+    const typed = input.value;
+    if (!typed || input.selectionStart !== typed.length || input.dataset.vbPick !== undefined) return null;
+    const lc = typed.toLowerCase();
+    for (const r of ctl.list.rows) {
+      const v = r[ctl.list.shown];
+      if (v === null || typeof v === 'object') continue;
+      const text = String(v);
+      if (text.length > typed.length && text.toLowerCase().startsWith(lc)) {
+        input.value = typed + text.slice(typed.length);
+        input.setSelectionRange(typed.length, input.value.length);
+        return { text: input.value, from: typed.length };
+      }
+    }
+    return null;
+  }
 
   /** The user typed or picked: the record gets dirty (BeforeInsert on a new one), Change fires; a pick commits at once. */
   private async userChange(ctl: Ctl, p: NonNullable<Pending>, commit: boolean): Promise<void> {
