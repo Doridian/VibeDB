@@ -8,7 +8,8 @@ import { parseDbError } from '../backend/vdbApi';
 import type { DbValue } from '../backend/vdbApi';
 import type { SqlRunner, VdbFile } from '../db/vdbFile';
 import type { SchemaStore } from '../schema/schemaStore';
-import { queryTypeOf, renameInJet, translate, type Translation } from './jetSql';
+import { queryTypeOf, renameFieldInJet, renameInJet, translate, type Translation } from './jetSql';
+import { renameFieldInDesign, renameTableInDesign } from './design/renameInDesign';
 import type { QueryApi, QuerySource, QueryType, SavedQuery, SourceField } from './queryTypes';
 
 const lc = (s: string) => s.toLowerCase();
@@ -151,7 +152,17 @@ export class QueryStore implements QueryApi {
     for (const o of await this.db.objects('query')) {
       const d = parseData(o.data);
       const sql = renameInJet(d.sql, from, to);
-      if (sql !== d.sql) await this.db.saveObject('query', o.name, JSON.stringify({ ...d, sql }));
+      if (sql !== d.sql) await this.db.saveObject('query', o.name, JSON.stringify({ ...d, sql, ...(d.design !== undefined ? { design: renameTableInDesign(d.design, from, to) } : {}) }));
+    }
+    await this.refreshViews();
+  }
+
+  /** After field `from` of table `table` was renamed to `to`: stored queries that read the table name it anew. */
+  async renameFieldReferences(table: string, from: string, to: string): Promise<void> {
+    for (const o of await this.db.objects('query')) {
+      const d = parseData(o.data);
+      const sql = renameFieldInJet(d.sql, table, from, to);
+      if (sql !== d.sql) await this.db.saveObject('query', o.name, JSON.stringify({ ...d, sql, ...(d.design !== undefined ? { design: renameFieldInDesign(d.design, table, from, to) } : {}) }));
     }
     await this.refreshViews();
   }

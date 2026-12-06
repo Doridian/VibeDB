@@ -781,3 +781,54 @@ export function renameInJet(jet: string, from: string, to: string): string {
   if (!changed) return jet;
   return parts.join(' ').replace(/ ?([.!]) ?/g, '$1').replace(/\( /g, '(').replace(/ \)/g, ')').replace(/ ,/g, ',').replace(/ ;/g, ';');
 }
+
+function jetText(parts: string[]): string {
+  return parts.join(' ').replace(/ ?([.!]) ?/g, '$1').replace(/\( /g, '(').replace(/ \)/g, ')').replace(/ ,/g, ',').replace(/ ;/g, ';');
+}
+
+/**
+ * `jet` with field `from` of table `table` renamed to `to` (stored queries after a field rename in Table Design). Only
+ * queries that read `table` change: `Table.Field` and `Alias.Field` always, a bare `Field` (it may belong to a joined
+ * table too, which a name check cannot tell). `AS Alias` names stay.
+ */
+export function renameFieldInJet(jet: string, table: string, from: string, to: string): string {
+  let ts: Tok[];
+  try { ts = lex(jet); } catch { return jet; }
+  const isName = (t: Tok | undefined): t is Tok => !!t && ((t.k === 'id' && !isKw(t)) || t.k === 'br');
+  const isTableRef = (i: number) => isName(ts[i]) && lc(ts[i].v) === lc(table) && !isOp(ts[i - 1], '.', '!')
+    && (isKw(ts[i - 1], 'from', 'join', 'into', 'update') || isOp(ts[i - 1], ',', '('));
+  const qualifiers = new Set<string>();
+  let reads = false;
+  for (let i = 0; i < ts.length; i++) {
+    if (!isTableRef(i)) continue;
+    reads = true;
+    qualifiers.add(lc(table));
+    const a = isKw(ts[i + 1], 'as') ? ts[i + 2] : ts[i + 1];
+    if (isName(a)) qualifiers.add(lc(a.v));
+  }
+  if (!reads) return jet;
+  const nameText = (s: string) => (/^[A-Za-z_][A-Za-z0-9_]*$/.test(s) ? s : `[${s}]`);
+  const parts: string[] = [];
+  let changed = false;
+  for (let i = 0; i < ts.length; i++) {
+    const t = ts[i];
+    let hit = false;
+    if (isName(t) && lc(t.v) === lc(from)) {
+      if (isOp(ts[i - 1], '.', '!')) hit = isName(ts[i - 2]) && qualifiers.has(lc(ts[i - 2].v));
+      else hit = !isOp(ts[i + 1], '.', '!') && !isKw(ts[i - 1], 'as', 'from', 'join', 'into', 'update');
+    }
+    if (hit) { parts.push(nameText(to)); changed = true; continue; }
+    parts.push(t.k === 'str' ? `"${t.v.replace(/"/g, '""')}"` : t.k === 'br' ? `[${t.v}]` : t.k === 'date' ? `#${t.v}#` : t.v);
+  }
+  return changed ? jetText(parts) : jet;
+}
+
+const escRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** An expression, Filter or OrderBy text with field `from` named `to`: `[from]` and a bare `from` outside string literals. */
+export function renameFieldInExpr(expr: string, from: string, to: string): string {
+  const nameText = /^[A-Za-z_][A-Za-z0-9_]*$/.test(to) ? to : `[${to}]`;
+  const bare = new RegExp(`(?<![\\w.!\\]\\[])${escRe(from)}(?![\\w(\\[])`, 'gi');
+  const br = new RegExp(`\\[${escRe(from)}\\]`, 'gi');
+  return expr.split(/("(?:[^"]|"")*"|'(?:[^']|'')*')/).map((seg, i) => (i % 2 ? seg : seg.replace(br, () => `[${to}]`).replace(bare, () => nameText))).join('');
+}

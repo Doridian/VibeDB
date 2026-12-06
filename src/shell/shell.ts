@@ -38,7 +38,14 @@ import { askStartup } from '../startup/startupDialog';
 import { DEFAULT_STARTUP, loadStartup, saveStartup, type StartupOptions } from '../startup/startupOptions';
 import { switchboardManager } from '../startup/switchboardManager';
 import { AiFeatures } from '../ai/aiFeatures';
+import { renameFieldInObjects, renameTableInObjects } from '../schema/nameAutoCorrect';
+import type { MdiWindow } from '@vb/ui98/mdiWindow';
 import './shell.css';
+
+/** Where an MDI window is (CSS pixels in its host), so the view that replaces it can take the same place. */
+interface Bounds { left: string; top: string; width: string; height: string }
+const boundsOf = (el: HTMLElement): Bounds => ({ left: el.style.left, top: el.style.top, width: el.style.width, height: el.style.height });
+const applyBounds = (el: HTMLElement, b: Bounds): void => { el.style.left = b.left; el.style.top = b.top; el.style.width = b.width; el.style.height = b.height; };
 
 const VDB_FILTER = [{ name: 'VibeDB Database', extensions: ['vdb'] }];
 const APP = 'VibeDB';
@@ -541,7 +548,7 @@ export class Shell {
     return (await this.vdb.objects(cat)).map(o => o.name);
   }
 
-  private async open(cat: Category, name: string): Promise<void> {
+  private async open(cat: Category, name: string, bounds?: Bounds): Promise<void> {
     if (!this.vdb) return;
     if (cat === 'module') { this.workspace.openModule(name); return; }
     if (cat === 'table') {
@@ -552,7 +559,9 @@ export class Shell {
         const ds = await openDatasheet({
           mdiHost: this.layout.mdiHost, vdb: this.vdb, schema: this.schema!, table: name,
           offset: this.tableWindows.size + this.designWindows.size, onError: e => void this.showError(e),
+          openDesign: () => this.switchView(ds.win, b => this.openDesign(name, b)),
         });
+        if (bounds) applyBounds(ds.win.el, bounds);
         this.tableWindows.set(key, ds);
         const prev = ds.win.onClose;
         // the datasheet may refuse (it saves a dirty record first and closes itself afterwards)
@@ -774,7 +783,7 @@ export class Shell {
   }
 
   /** Table Design for `name` (null: a new table); a design window already open for it comes to the front. */
-  private async openDesign(name: string | null): Promise<void> {
+  private async openDesign(name: string | null, bounds?: Bounds): Promise<void> {
     if (!this.vdb || !this.schema) return;
     const existing = name && [...this.designWindows].find(d => d.name.toLowerCase() === name.toLowerCase());
     if (existing) { existing.design.win.activate(); return; }
@@ -783,18 +792,20 @@ export class Shell {
       entry.design = await openTableDesign({
         mdiHost: this.layout.mdiHost, schema: this.schema, vdb: this.vdb, table: name,
         offset: this.tableWindows.size + this.designWindows.size,
-        onSaved: saved => {
+        onSaved: (saved, fieldRenames) => {
           // an open datasheet shows the old design: renamed tables close it, otherwise it re-reads
           const old = entry.name && this.tableWindows.get(entry.name.toLowerCase());
           if (old && entry.name.toLowerCase() !== saved.toLowerCase()) old.win.close();
           else if (old) void old.refresh().catch(e => this.showError(e));
           entry.name = saved;
+          void this.fieldsRenamed(saved, fieldRenames);
           this.showDatabaseWindowCategory('table');
           this.refreshRelationships();
         },
-        openDatasheet: n => void this.open('table', n),
+        openDatasheet: n => this.switchView(entry.design.win, b => this.open('table', n, b)),
         onError: e => void this.showError(e),
       });
+      if (bounds) applyBounds(entry.design.win.el, bounds);
       this.designWindows.add(entry);
       const prev = entry.design.win.onClose;
       entry.design.win.onClose = () => {
@@ -805,6 +816,30 @@ export class Shell {
     } catch (e) {
       await this.showError(e);
     }
+  }
+
+  /** Table Design saved renamed fields: queries, forms and reports that use them follow (Name AutoCorrect). */
+  private async fieldsRenamed(table: string, renames: Array<[string, string]>): Promise<void> {
+    if (!this.vdb || !renames.length) return;
+    try {
+      for (const [from, to] of renames) {
+        await this.queries?.renameFieldReferences(table, from, to);
+        await renameFieldInObjects(this.vdb, table, from, to);
+      }
+    } catch (e) {
+      await this.showError(e);
+    }
+  }
+
+  /**
+   * Table Design's Datasheet View button and the datasheet's Design View: the other view takes the place of this window
+   * (the caller has saved what needed saving; a window that refuses to close keeps things as they are).
+   */
+  private switchView(win: MdiWindow, open: (bounds: Bounds) => Promise<void>): void {
+    const bounds = boundsOf(win.el);
+    win.close();
+    if (win.el.isConnected) return;
+    void open(bounds);
   }
 
   /** The Relationships window (one per database). */
@@ -873,6 +908,7 @@ export class Shell {
       await this.schema!.rename(from, to);
       this.refreshRelationships();
       await this.queries?.renameReferences(from, to);
+      await renameTableInObjects(this.vdb, from, to);
       return;
     }
     if (cat === 'query') {

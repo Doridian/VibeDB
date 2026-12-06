@@ -10,6 +10,7 @@ import { SchemaStore } from '../src/schema/schemaStore';
 import { QueryStore } from '../src/query/queryStore';
 import { runQuery, type RunUi } from '../src/query/queryRunner';
 import { newField } from '../src/schema/types';
+import { renameFieldInObjects, renameTableInObjects } from '../src/schema/nameAutoCorrect';
 import { SqlJsDb, SqlJsStore } from '../src/dev/sqljsDb';
 import { NodeSqliteDb } from './support/nodeSqliteDb';
 
@@ -84,6 +85,34 @@ describe.each(BACKENDS)('queries on %s', (_name, make) => {
     expect((await vdb.query("SELECT COUNT(*) FROM sqlite_master WHERE type = 'view'")).rows[0][0]).toBe(0);
     expect(await queries.check('SELECT * FROM Nowhere')).toMatch(/cannot find the input table or query 'Nowhere'/);
     expect(await queries.check('SELECT FROM')).toMatch(/Syntax error/);
+  });
+
+  it('Name AutoCorrect: a renamed field follows into queries, forms and reports', async () => {
+    await queries.save({ name: 'BigOrders', sql: 'SELECT Orders.Customer, Amount FROM Orders WHERE Amount >= 10 ORDER BY Customer' });
+    await queries.save({ name: 'Other', sql: 'SELECT Amount FROM Elsewhere' });
+    await vdb.saveObject('form', 'F', JSON.stringify({
+      props: { RecordSource: 'Orders', Filter: 'Amount > 5 And Region = "Amount"', OrderBy: 'Amount' }, controls: [
+        { props: { ControlSource: 'Amount' } }, { props: { ControlSource: '=[Amount] * 2' } }, { props: { ControlSource: 'Region' } },
+        { props: { RowSource: 'SELECT Amount FROM Orders', RowSourceType: 'Table/Query' } }],
+    }));
+    await vdb.saveObject('form', 'Unrelated', JSON.stringify({ props: { RecordSource: 'Elsewhere' }, controls: [{ props: { ControlSource: 'Amount' } }] }));
+    await vdb.saveObject('report', 'R', JSON.stringify({ props: { RecordSource: 'BigOrders' }, groups: [{ controlSource: 'Amount' }], controls: [{ props: { ControlSource: 'Amount' } }] }));
+    await queries.renameFieldReferences('Orders', 'Amount', 'Total');
+    const o = await renameFieldInObjects(vdb, 'Orders', 'Amount', 'Total');
+    expect(o).toEqual({ forms: ['F'], reports: ['R'] });
+    expect((await queries.get('BigOrders'))!.sql).toBe('SELECT Orders.Customer, Total FROM Orders WHERE Total >= 10 ORDER BY Customer');
+    expect((await queries.get('Other'))!.sql).toBe('SELECT Amount FROM Elsewhere');
+    const f = JSON.parse((await vdb.getObject('form', 'F'))!.data);
+    expect(f.props).toMatchObject({ Filter: 'Total > 5 And Region = "Amount"', OrderBy: 'Total' });
+    expect(f.controls.map((c: { props: Record<string, string> }) => c.props.ControlSource ?? c.props.RowSource)).toEqual(['Total', '=[Total] * 2', 'Region', 'SELECT Total FROM Orders']);
+    expect(JSON.parse((await vdb.getObject('form', 'Unrelated'))!.data).controls[0].props.ControlSource).toBe('Amount');
+    const r = JSON.parse((await vdb.getObject('report', 'R'))!.data);
+    expect(r.groups[0].controlSource).toBe('Total');
+    expect(r.controls[0].props.ControlSource).toBe('Total');
+    // a renamed table too
+    const t = await renameTableInObjects(vdb, 'Orders', 'Sales');
+    expect(t.forms).toEqual(['F']);
+    expect(JSON.parse((await vdb.getObject('form', 'F'))!.data).props.RecordSource).toBe('Sales');
   });
 
   it('runs action queries after confirming, and rolls back on No', async () => {
