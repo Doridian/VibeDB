@@ -1,0 +1,33 @@
+/* Print Preview and the Report Wizard */
+.rp-window { display: flex; flex-direction: column; min-height: 0; }
+.rp-toolbar { display: flex; gap: 3px; padding: 3px; align-items: center; flex-wrap: wrap; }
+.rp-toolbar .rp-btn { min-width: 0; padding: 0 8px; height: 22px; }
+.rp-toolbar .rp-btn.active { box-shadow: inset -1px -1px #fff, inset 1px 1px #0a0a0a, inset -2px -2px #dfdfdf, inset 2px 2px #808080; background: #e8e8e8; }
+.rp-sep { width: 6px; }
+.rp-zoom { height: 21px; }
+.rp-desk { flex: 1; overflow: auto; background: #808080; box-shadow: inset 1px 1px #0a0a0a, inset -1px -1px #fff; padding: 12px; min-height: 0; outline: none; }
+.rp-grid { display: grid; gap: 16px; justify-content: center; align-content: start; }
+.rp-grid-2 { grid-template-columns: auto auto; }
+.rp-grid-4 { grid-template-columns: auto auto; }
+.rp-sheet { position: relative; overflow: hidden; box-shadow: 3px 3px 0 #000; background: #fff; cursor: zoom-in; }
+.rp-sheet > .rp-page { position: absolute; left: 0; top: 0; }
+.rp-empty { color: #fff; padding: 20px; }
+.rp-navbar { display: flex; gap: 2px; align-items: center; padding: 2px 4px; }
+.rp-navbar .rp-nav { min-width: 0; width: 24px; height: 20px; padding: 0; }
+.rp-pageno { width: 40px; height: 18px; text-align: center; }
+.rp-of { margin-left: 6px; }
+
+.rw { width: 480px; min-height: 290px; display: flex; flex-direction: column; gap: 8px; }
+.rw-row { display: flex; gap: 6px; align-items: center; }
+.rw-lists { display: flex; gap: 8px; }
+.rw-lists select { width: 100%; min-height: 150px; }
+.rw-moves { display: flex; flex-direction: column; gap: 4px; justify-content: center; }
+.rw-moves button { min-width: 36px; }
+.rw-col { display: flex; flex-direction: column; flex: 1; }
+.rw-sorts .rw-row select { flex: 1; }
+.rw-summary { max-height: 200px; overflow: auto; border: 1px solid #808080; background: #fff; padding: 4px; }
+.rw-summary table { border-collapse: collapse; }
+.rw-summary td, .rw-summary th { padding: 1px 6px; text-align: center; }
+.rw-summary td:first-child, .rw-summary th:first-child { text-align: left; }
+.rw-options { display: flex; gap: 16px; }
+.rw-options fieldset { flex: 1; }

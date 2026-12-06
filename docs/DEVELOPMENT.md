@@ -48,6 +48,9 @@ src/
                      (formRuntime.ts: records, buffer, events, views; formObjects.ts: Me and its controls; formModule.ts +
                      calc.ts: calculated controls as hidden VBA functions; toVb.ts: controls as VibeBasic ControlDefs for its
                      renderer; formRecords.ts: record source, Filter/OrderBy/link scope)
+  reports/           reports: the stored report (reportModel.ts), the band layout engine (engine.ts, expr.ts for expressions over
+                     VibeBasic's parser and built-ins, textMetrics.ts for wrapping), records (reportData.ts), Print Preview (preview.ts,
+                     pageView.ts), PDF writer (pdf.ts), Report Wizard and AutoReport (reportWizard.ts, build.ts), the shell glue (reportShell.ts)
   demo/              the Vibe Traders sample database (vibeTraders.ts), built through the stores; Help > Sample Database
   shell/             main window, Database Window, icons
   vba/               AccessSession (RunSession + the global objects + open forms), CurrentDb with Jet SQL and TableDefs/QueryDefs
@@ -95,3 +98,7 @@ vendor/vibebasic/    VibeBasic (our fork's `vibedb` branch: a release tag plus o
   read the database (TableDefs, RecordCount, AllForms) return Promises from `getMember`/`callMethod`; the interpreter
   awaits them. DoCmd verbs without a form name act on the form whose code runs (`currentForm`), else the active window's.
   The Immediate window calls `VbaWorkspace.immediateTarget()`: the running program, or a program started for the line.
+- **Reports** (`src/reports/`): `layoutReport(def, data)` is pure (no DOM, no database): it returns pages of primitives in
+  twips, which the preview draws as DOM, `printLayout` prints and `reportPdf` writes. Text is wrapped with built-in
+  Helvetica metrics; the preview uses Arial / Liberation Sans (metric-compatible), so line breaks agree everywhere. A
+  report reading `[Pages]` is laid out twice. Report events are not run yet; `ReportShellHost.hooks` is where VBA plugs in.
