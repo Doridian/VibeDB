@@ -31,3 +31,16 @@
 .rw-summary td:first-child, .rw-summary th:first-child { text-align: left; }
 .rw-options { display: flex; gap: 16px; }
 .rw-options fieldset { flex: 1; }
+
+/* Sorting and Grouping */
+.sg { display: flex; flex-direction: column; gap: 6px; min-width: 420px; }
+.sg-grid { border: 1px solid #808080; background: #fff; }
+.sg-head, .sg-row { display: grid; grid-template-columns: 16px 1fr 110px; }
+.sg-head { background: #c0c0c0; border-bottom: 1px solid #808080; }
+.sg-head span { padding: 1px 4px; border-right: 1px solid #808080; }
+.sg-row { border-bottom: 1px solid #c0c0c0; }
+.sg-row input, .sg-row select { border: 0; border-left: 1px solid #c0c0c0; font: inherit; height: 18px; min-width: 0; }
+.sg-mark { font-size: 9px; line-height: 18px; text-align: center; background: #c0c0c0; }
+.sg-caption { font-weight: bold; }
+.sg-props { display: grid; grid-template-columns: 110px 1fr; gap: 3px 6px; align-items: center; }
+.sg-props select, .sg-props input { font: inherit; }

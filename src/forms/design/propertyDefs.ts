@@ -4,7 +4,7 @@
 import type { FontValue } from '@vb/model/types';
 import {
   DEFAULT_FONT, EVENT_PROCEDURE, prop, section, type FormControl, type FormControlType, type FormDef, type FormPropValue,
-  type FormProps, type FormSection, type SectionKind,
+  type FormProps, type FormSection,
 } from '../formModel';
 import { FORM_EVENTS, SECTION_EVENTS, controlEvents } from './eventProcs';
 
@@ -41,6 +41,8 @@ export function builderOf(d: PropDef): 'expression' | 'query' | 'color' | null {
 }
 
 /** What the property sheet shows: the form, one section, or the selected controls. */
+/** A section id (a form's SectionKind, a report's 'groupHeader0' ...). */
+type SectionKind = string;
 export type Target = { kind: 'form' } | { kind: 'section'; section: SectionKind } | { kind: 'controls'; ids: string[] };
 
 const YES = 'Yes', NO = 'No';

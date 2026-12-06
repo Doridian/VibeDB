@@ -13,9 +13,9 @@ import { nextName, validObjectName } from '../../db/vdbFile';
 import type { QuerySource } from '../../query/queryTypes';
 import { ICONS, iconUrl } from '../../shell/icons';
 import {
-  DEFAULT_FONT, DEFAULT_SIZE, EVENT_PROCEDURE, SECTION_CAPTION, SECTION_ORDER, newForm, nextControlName, parseForm, prop, section,
-  serializeForm, type FormControl, type FormControlType, type FormDef, type SectionKind,
+  DEFAULT_FONT, DEFAULT_SIZE, EVENT_PROCEDURE, nextControlName, prop, section, type FormControl, type FormControlType, type FormDef,
 } from '../formModel';
+import { FORM_FLAVOR, type DesignFlavor } from './flavor';
 import { controlBody, cssColor, px } from './controlView';
 import {
   GRID, TWIPS_PER_PX, UndoStack, addControl, addFieldControls, alignControls, assignPages, autoTabOrder, byId, changeToTypes,
@@ -23,17 +23,18 @@ import {
   shownPage, tabOrderList, tabPages, TABBABLE, growToFit, labelOf, moveControls, textWidth, moveSet, nudge, pasteControls, reorder, resizeRect, sizeControls, snap,
   type AlignHow, type ControlClip, type DesignField, type Handle, type Rect, type SizeHow,
 } from './designOps';
-import { EVENT_SIGNATURES, SECTION_OBJECT, eventProcName } from './eventProcs';
 import { FD_ICONS } from './formIcons';
 import { orderDialog } from './orderDialog';
 import { FieldList, PropertySheet, Toolbox } from './palettes';
-import { builderOf, parseColor, propDefs, readProp, spaced, writeProp, type PropDef, type Target } from './propertyDefs';
+import { builderOf, parseColor, spaced, type PropDef, type Target } from './propertyDefs';
 import './formDesign.css';
 
 const APP = 'VibeDB';
 const RULER = 18;
 const BAR = 17;
 const PER_INCH = 1440;
+/** A section id: a form's SectionKind, or a report's ('groupHeader0' ...). */
+type SectionKind = string;
 
 /** What Form Design needs from the database. */
 export interface FormDesignApi {
@@ -76,6 +77,10 @@ export interface FormDesignOptions {
   queryBuilder?(sql: string): Promise<string | null>;
   /** Opens a saved query in Query Design. */
   openQuery?(name: string): void;
+  /** Form Design (default) or Report Design. */
+  flavor?: DesignFlavor;
+  /** Report Design: the View menu's own entries (Sorting and Grouping ...), given the window. */
+  viewItems?(d: FormDesign): PopupItem[];
   onSaved(name: string): void;
   onError(e: unknown): void;
 }
@@ -99,16 +104,26 @@ export interface FormDesign {
   renamed(name: string): void;
   /** Removes the palettes (the window closes without the save prompt). */
   dispose(): void;
+  /** Runs a change to the design as one undo step (redrawn, dirty). */
+  change(fn: () => void): void;
+  /** The record source's fields (Field List). */
+  readonly fieldNames: string[];
+  render(): void;
+  /** Re-reads the record source's fields. */
+  loadFields(): Promise<void>;
+  /** View > header/footer pair: on, or off (deleting its controls after asking). */
+  toggleSections(ids: string[]): Promise<void>;
 }
 
 export async function openFormDesign(o: FormDesignOptions): Promise<FormDesign> {
+  const f = o.flavor ?? FORM_FLAVOR;
   let def: FormDef;
   if (o.name) {
     const json = await o.api.load(o.name);
-    if (json === null) throw new Error(`The form '${o.name}' does not exist.`);
-    def = parseForm(json);
+    if (json === null) throw new Error(`The ${f.noun.toLowerCase()} '${o.name}' does not exist.`);
+    def = f.parse(json);
   } else {
-    def = o.initial ? parseForm(serializeForm(o.initial)) : newForm();
+    def = o.initial ? f.parse(f.serialize(o.initial)) : f.blank();
   }
   const v = new FormDesignView(o, def);
   await v.loadFields();
@@ -154,8 +169,12 @@ class FormDesignView implements FormDesign {
   readonly fieldList: FieldList;
   readonly sheet: PropertySheet;
   private readonly observer: MutationObserver | null = null;
+  private readonly f: DesignFlavor;
+  private readonly noun: string;
 
   constructor(private readonly o: FormDesignOptions, def: FormDef) {
+    this.f = o.flavor ?? FORM_FLAVOR;
+    this.noun = this.f.noun;
     this.doc = o.mdiHost.ownerDocument;
     this.def = def;
     this.name = o.name;
@@ -166,7 +185,7 @@ class FormDesignView implements FormDesign {
     const hostW = o.mdiHost.clientWidth || 1000;
     const right = Math.max(x + 650, 0);
     const tbX = right + 60 < hostW ? right : Math.max(0, hostW - 60);
-    this.toolbox = new Toolbox(o.mdiHost, tbX, y);
+    this.toolbox = new Toolbox(o.mdiHost, tbX, y, this.noun === 'Report' ? { Subform: 'Subreport' } : undefined);
     this.fieldList = new FieldList(o.mdiHost, tbX, y + 360, { drop: (f, cx, cy) => this.dropFields(f, cx, cy) });
     this.sheet = new PropertySheet(o.mdiHost, Math.max(0, Math.min(hostW - 285, tbX + 70)), y, {
       form: () => this.def,
@@ -178,6 +197,8 @@ class FormDesignView implements FormDesign {
       sources: async () => (await this.loadSources()).map(s => s.name),
       fieldNames: () => this.fields.map(f => f.name),
       write: (d, t) => this.writeProp(d, t),
+      defs: (d, t) => this.f.propDefs(d, t),
+      read: (d, t, p) => this.f.readProp(d, t, p),
       build: d => this.fire(this.buildEvent(d)),
       buildProp: d => this.fire(this.buildProp(d)),
       refuse: m => messageBox98(this.doc, { prompt: m, title: APP, buttons: 48 }).then(() => undefined),
@@ -204,6 +225,7 @@ class FormDesignView implements FormDesign {
   }
 
   get dirty(): boolean { return this.dirtyFlag; }
+  get fieldNames(): string[] { return this.fields.map(f => f.name); }
   markDirty(): void { this.dirtyFlag = true; this.syncTitle(); }
 
   private fire(p: Promise<unknown>): void { p.catch(e => this.o.onError(e)); }
@@ -216,7 +238,7 @@ class FormDesignView implements FormDesign {
   }
 
   private syncTitle(): void {
-    this.win.setTitle(`${this.name ?? this.o.defaultName ?? 'Form1'} : Form`);
+    this.win.setTitle(`${this.name ?? this.o.defaultName ?? `${this.noun}1`} : ${this.noun}`);
   }
 
   // -- data ------------------------------------------------------------------------------------------------------------
@@ -238,7 +260,7 @@ class FormDesignView implements FormDesign {
   // -- changes and undo ------------------------------------------------------------------------------------------------
 
   /** Runs a change to the form: one undo step, dirty, redrawn. */
-  private change(fn: () => void): void {
+  change(fn: () => void): void {
     const before = JSON.stringify(this.def);
     fn();
     if (JSON.stringify(this.def) === before) { this.render(); return; }
@@ -261,7 +283,7 @@ class FormDesignView implements FormDesign {
   private async writeProp(d: PropDef, text: string): Promise<string | null> {
     const before = JSON.stringify(this.def);
     const rsBefore = this.def.props.RecordSource;
-    const problem = writeProp(this.def, this.target(), d, text);
+    const problem = this.f.writeProp(this.def, this.target(), d, text);
     if (problem) return problem;
     if (JSON.stringify(this.def) !== before) {
       this.undo.pushJson(before);
@@ -271,7 +293,7 @@ class FormDesignView implements FormDesign {
     if (rsBefore !== this.def.props.RecordSource) await this.loadFields();
     const t = this.target();
     const sc = t.kind === 'controls' && t.ids.length === 1 ? byId(this.def, t.ids[0]) : undefined;
-    const m = d.name === 'SourceObject' ? /^(Form|Table|Query)\.(.+)$/i.exec(text.trim()) : null;
+    const m = d.name === 'SourceObject' ? /^(Form|Report|Table|Query)\.(.+)$/i.exec(text.trim()) : null;
     if (sc && m && sc.type === 'Subform' && !prop(sc, 'LinkMasterFields') && !prop(sc, 'LinkChildFields')) {
       await this.setSubformSource(sc, (m[1][0].toUpperCase() + m[1].slice(1).toLowerCase()) as 'Form', m[2]);
     }
@@ -314,8 +336,8 @@ class FormDesignView implements FormDesign {
   }
 
   private objectList(): { label: string; key: string }[] {
-    const out = [{ label: 'Form', key: 'form' }];
-    for (const s of this.def.sections) if (s.enabled) out.push({ label: SECTION_OBJECT[s.kind], key: `section:${s.kind}` });
+    const out = [{ label: this.noun, key: 'form' }];
+    for (const id of this.f.sectionIds(this.def)) if (section(this.def, id)?.enabled) out.push({ label: this.f.sectionObject(this.def, id), key: `section:${id}` });
     const cs = [...this.def.controls].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
     for (const c of cs) out.push({ label: c.name, key: `ctl:${c.id}` });
     return out;
@@ -336,11 +358,11 @@ class FormDesignView implements FormDesign {
 
   private targetCaption(): string {
     const t = this.target();
-    if (t.kind === 'form') return 'Form';
-    if (t.kind === 'section') return `Section: ${SECTION_OBJECT[t.section]}`;
+    if (t.kind === 'form') return this.noun;
+    if (t.kind === 'section') return `Section: ${this.f.sectionObject(this.def, t.section)}`;
     if (t.ids.length > 1) return 'Multiple selection';
     const c = byId(this.def, t.ids[0]);
-    return c ? `${TYPE_LABEL[c.type]}: ${c.name}` : 'Form';
+    return c ? `${this.noun === 'Report' && c.type === 'Subform' ? 'Subreport' : TYPE_LABEL[c.type]}: ${c.name}` : this.noun;
   }
 
   // -- drawing ---------------------------------------------------------------------------------------------------------
@@ -352,18 +374,18 @@ class FormDesignView implements FormDesign {
     this.canvas.classList.toggle('fd-no-ruler', !this.showRuler);
     const nodes: HTMLElement[] = [];
     if (this.showRuler) {
-      const corner = h('div', { class: 'fd-corner', title: 'Form selector' }, h('span', { class: `fd-form-selector${this.target().kind === 'form' ? ' on' : ''}` }));
+      const corner = h('div', { class: 'fd-corner', title: `${this.noun} selector` }, h('span', { class: `fd-form-selector${this.target().kind === 'form' ? ' on' : ''}` }));
       corner.addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); this.selectForm(); popupMenu(this.doc, e.clientX, e.clientY, this.contextItems()); });
       corner.addEventListener('mousedown', e => { e.stopPropagation(); this.selectForm(); this.scroll.focus({ preventScroll: true }); });
       nodes.push(h('div', { class: 'fd-hrow' }, corner, this.ruler('h', W)));
     }
     this.sectionEls.clear();
     const hidden = hiddenByPages(this.def, this.activePage);
-    for (const kind of SECTION_ORDER) {
+    for (const kind of this.f.sectionIds(this.def)) {
       const s = section(this.def, kind);
-      if (!s.enabled) continue;
+      if (!s?.enabled) continue;
       const bar = h('div', { class: `fd-bar${this.selSection === kind ? ' on' : ''}`, dataset: { section: kind } },
-        h('span', { class: 'fd-bar-label' }, h('span', { class: 'fd-bar-glyph' }), SECTION_CAPTION[kind]));
+        h('span', { class: 'fd-bar-label' }, h('span', { class: 'fd-bar-glyph' }), this.f.sectionCaption(this.def, kind)));
       bar.addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); this.selectSection(kind); popupMenu(this.doc, e.clientX, e.clientY, this.contextItems()); });
       bar.addEventListener('mousedown', e => { e.stopPropagation(); this.selectSection(kind); this.scroll.focus({ preventScroll: true }); });
       const H = px(s.height);
@@ -371,7 +393,7 @@ class FormDesignView implements FormDesign {
       for (const c of this.def.controls) if (c.section === kind && c.type !== 'Page' && !hidden.has(c.id)) sec.append(this.controlEl(c));
       const sizerH = h('div', { class: 'fd-sizer-h', title: 'Drag to change the section height' });
       sizerH.addEventListener('mousedown', e => this.dragSectionHeight(e, kind));
-      const sizerW = h('div', { class: 'fd-sizer-w', title: 'Drag to change the form width' });
+      const sizerW = h('div', { class: 'fd-sizer-w', title: `Drag to change the ${this.noun.toLowerCase()} width` });
       sizerW.addEventListener('mousedown', e => this.dragFormWidth(e));
       sec.append(sizerH, sizerW);
       sec.addEventListener('mousedown', e => this.onSectionDown(e, kind));
@@ -598,6 +620,7 @@ class FormDesignView implements FormDesign {
         ? this.def.controls.find(g => g.type === 'OptionGroup' && g.section === kind && inside(r, g))
         : undefined;
       made = addControl(this.def, type, kind, r);
+      for (const m of made) this.f.decorate?.(m);
       const c = made[0];
       if (type === 'Line' && slant) c.props['LineSlant'] = true;
       if (type === 'OptionGroup') { const l = labelOf(this.def, c.id); if (l) l.props['Caption'] = c.name; }
@@ -613,7 +636,7 @@ class FormDesignView implements FormDesign {
         for (let i = 0; i < 2; i++) {
           const name = nextControlName(this.def, 'Page');
           this.def.controls.push({
-            id: `${c.id}p${i}`, name, type: 'Page', section: kind, parentId: c.id,
+            id: `${c.id}p${i}`, name, type: 'Page', section: kind as FormControl['section'], parentId: c.id,
             left: c.left + 60, top: c.top + 360, width: Math.max(0, c.width - 120), height: Math.max(0, c.height - 420),
             props: { Caption: name, PageIndex: i },
           });
@@ -710,6 +733,7 @@ class FormDesignView implements FormDesign {
     let made: FormControl[] = [];
     this.change(() => {
       made = addFieldControls(this.def, kind, fields, this.snapV(left), this.snapV(top));
+      for (const m of made) this.f.decorate?.(m);
       assignPages(this.def, made.map(c => c.id), this.activePage);
       this.sel = new Set(made.filter(c => !c.attachedTo).map(c => c.id));
       this.selSection = null;
@@ -809,8 +833,7 @@ class FormDesignView implements FormDesign {
   }
 
   /** View > Form Header/Footer or Page Header/Footer. Turning a pair off deletes its controls (after asking). */
-  private async toggleSections(pair: 'form' | 'page'): Promise<void> {
-    const kinds: SectionKind[] = pair === 'form' ? ['formHeader', 'formFooter'] : ['pageHeader', 'pageFooter'];
+  async toggleSections(kinds: SectionKind[]): Promise<void> {
     const on = section(this.def, kinds[0]).enabled;
     if (on && this.def.controls.some(c => kinds.includes(c.section))) {
       const a = await messageBox98(this.doc, { prompt: 'The controls in these sections will be deleted. Do you want to continue?', title: APP, buttons: 4 + 48 });
@@ -831,7 +854,7 @@ class FormDesignView implements FormDesign {
   /** The form must exist as an object before its module can open: a new one is saved first. */
   private async ensureSaved(): Promise<boolean> {
     if (this.name) return true;
-    const a = await messageBox98(this.doc, { prompt: 'The form must be saved before you can work with its module. Save it now?', title: APP, buttons: 1 + 48 });
+    const a = await messageBox98(this.doc, { prompt: `The ${this.noun.toLowerCase()} must be saved before you can work with its module. Save it now?`, title: APP, buttons: 1 + 48 });
     if (a === vbCancel) return false;
     return this.save();
   }
@@ -847,11 +870,12 @@ class FormDesignView implements FormDesign {
   async buildEvent(d: PropDef): Promise<void> {
     const t = this.target();
     if (t.kind === 'controls' && t.ids.length !== 1) return;
-    const object = t.kind === 'form' ? 'Form' : t.kind === 'section' ? SECTION_OBJECT[t.section] : byId(this.def, t.ids[0])?.name;
-    if (!object || !EVENT_SIGNATURES[d.name]) return;
-    this.change(() => { writeProp(this.def, t, d, EVENT_PROCEDURE); });
+    const object = t.kind === 'form' ? this.noun : t.kind === 'section' ? this.f.sectionObject(this.def, t.section) : byId(this.def, t.ids[0])?.name;
+    const sig = this.f.eventSignature(d.name);
+    if (!object || !sig) return;
+    this.change(() => { this.f.writeProp(this.def, t, d, EVENT_PROCEDURE); });
     if (!this.o.code || !(await this.ensureSaved())) return;
-    this.o.code.open(this.name!, this.def.code, { name: eventProcName(object, d.name), params: EVENT_SIGNATURES[d.name].params });
+    this.o.code.open(this.name!, this.def.code, { name: `${object.replace(/[^A-Za-z0-9_]/g, '_')}_${sig.event}`, params: sig.params });
   }
 
   /** The `...` of an expression, record source or colour property. */
@@ -859,7 +883,7 @@ class FormDesignView implements FormDesign {
     const kind = builderOf(d);
     const t = this.target();
     if (!kind || (t.kind === 'controls' && !t.ids.length)) return;
-    const cur = readProp(this.def, t, d);
+    const cur = this.f.readProp(this.def, t, d);
     let next: string | null = null;
     if (kind === 'color') {
       const c = await showColorDialog(this.doc, parseColor(cur) ?? 0);
@@ -878,7 +902,7 @@ class FormDesignView implements FormDesign {
 
   expressionContext(): ExpressionContext {
     return {
-      form: { name: this.name ?? this.o.defaultName ?? 'Form1', controls: this.def.controls.filter(c => !['Page', 'Line', 'PageBreak'].includes(c.type)).map(c => c.name) },
+      form: { name: this.name ?? this.o.defaultName ?? `${this.noun}1`, controls: this.def.controls.filter(c => !['Page', 'Line', 'PageBreak'].includes(c.type)).map(c => c.name) },
       sources: () => this.loadSources(),
       fields: async n => (await this.o.api.fields(n)).map(f => f.name),
     };
@@ -906,9 +930,9 @@ class FormDesignView implements FormDesign {
   /** View > Tab Order: per section, drag rows or Auto Order; writes TabIndex. */
   async tabOrder(): Promise<void> {
     const first = this.selSection ?? (this.sel.size ? byId(this.def, [...this.sel][0])?.section : undefined) ?? 'detail';
-    const kinds = SECTION_ORDER.filter(k => section(this.def, k).enabled);
+    const kinds = this.f.sectionIds(this.def).filter(k => section(this.def, k)?.enabled);
     const r = await orderDialog(this.doc, {
-      title: 'Tab Order', sections: kinds.map(k => ({ id: k, label: SECTION_CAPTION[k] })), first,
+      title: 'Tab Order', sections: kinds.map(k => ({ id: k, label: this.f.sectionCaption(this.def, k) })), first,
       items: k => tabOrderList(this.def, k as SectionKind).map(c => ({ id: c.id, label: c.name })),
       auto: k => autoTabOrder(this.def, k as SectionKind),
     });
@@ -955,12 +979,12 @@ class FormDesignView implements FormDesign {
   }
 
   /** Makes `c` a subform of `Form.name` (or Table./Query.), guessing the link fields. */
-  async setSubformSource(c: FormControl, kind: 'Form' | 'Table' | 'Query', name: string): Promise<void> {
+  async setSubformSource(c: FormControl, kind: 'Form' | 'Report' | 'Table' | 'Query', name: string): Promise<void> {
     const api = this.o.api;
     let childSource = name;
-    if (kind === 'Form') {
+    if (kind === 'Form' || kind === 'Report') {
       const json = await api.load(name).catch(() => null);
-      try { childSource = json ? parseForm(json).props.RecordSource : ''; } catch { childSource = ''; }
+      try { childSource = json ? this.f.parse(json).props.RecordSource : ''; } catch { childSource = ''; }
     }
     const childFields = childSource && !/^\s*select\b/i.test(childSource) ? await api.fields(childSource).catch(() => []) : [];
     const rels = (await api.relationships?.().catch(() => [])) ?? [];
@@ -980,15 +1004,16 @@ class FormDesignView implements FormDesign {
     if (!names.length) return;
     const list = h('select', { size: '8', class: 'fd-pick', 'data-autofocus': '' }, ...names.map(n => h('option', { value: n }, n))) as HTMLSelectElement;
     list.selectedIndex = 0;
-    const content = h('div', {}, h('div', {}, 'What form do you want to use for the subform?'), list);
-    const r = await showDialog98(this.doc, { title: 'Subform Wizard', content, buttons: [{ label: 'OK', value: 'ok', default: true }, { label: 'Cancel', value: 'cancel', cancel: true }] });
-    if (r === 'ok' && list.value) await this.setSubformSource(c, 'Form', list.value);
+    const sub = this.noun === 'Report' ? 'subreport' : 'subform';
+    const content = h('div', {}, h('div', {}, `What ${this.noun.toLowerCase()} do you want to use for the ${sub}?`), list);
+    const r = await showDialog98(this.doc, { title: this.noun === 'Report' ? 'Subreport Wizard' : 'Subform Wizard', content, buttons: [{ label: 'OK', value: 'ok', default: true }, { label: 'Cancel', value: 'cancel', cancel: true }] });
+    if (r === 'ok' && list.value) await this.setSubformSource(c, this.noun as 'Form', list.value);
   }
 
   /** An object dragged from the Database Window onto a section: a form (or table/query) becomes a subform. */
   private onObjectDrop(e: CustomEvent<{ category: string; name: string; clientX: number; clientY: number }>, kind: SectionKind): void {
     const { category, name, clientX, clientY } = e.detail;
-    const type = category === 'form' ? 'Form' : category === 'table' ? 'Table' : category === 'query' ? 'Query' : null;
+    const type = category === this.noun.toLowerCase() ? this.noun as 'Form' : category === 'table' ? 'Table' : category === 'query' ? 'Query' : null;
     if (!type) return;
     const r = this.sectionEls.get(kind)!.getBoundingClientRect();
     const rect: Rect = { left: this.snapV(Math.round((clientX - r.left) * TWIPS_PER_PX)), top: this.snapV(Math.round((clientY - r.top) * TWIPS_PER_PX)), ...DEFAULT_SIZE.Subform };
@@ -999,16 +1024,16 @@ class FormDesignView implements FormDesign {
   // -- context menus ---------------------------------------------------------------------------------------------------
 
   private hasProp(name: string): boolean {
-    return propDefs(this.def, this.target()).some(d => d.name === name);
+    return this.f.propDefs(this.def, this.target()).some(d => d.name === name);
   }
 
   private async setProp(name: string, text: string): Promise<void> {
-    const d = propDefs(this.def, this.target()).find(x => x.name === name);
+    const d = this.f.propDefs(this.def, this.target()).find(x => x.name === name);
     if (d) await this.writeProp(d, text);
   }
 
   private pickColor(name: string): void {
-    const d = propDefs(this.def, this.target()).find(x => x.name === name);
+    const d = this.f.propDefs(this.def, this.target()).find(x => x.name === name);
     if (d) this.fire(this.buildProp(d));
   }
 
@@ -1023,7 +1048,7 @@ class FormDesignView implements FormDesign {
     if (t.kind !== 'controls') {
       out.push(paste);
       if (t.kind === 'section') out.push({ label: '&Fill/Back Color...', action: () => this.pickColor('BackColor') });
-      out.push({ label: '&Build Event...', action: () => this.fire(this.build()) }, { separator: true }, tabOrder, props);
+      out.push({ label: '&Build Event...', action: () => this.fire(this.build()) }, { separator: true }, ...(this.f.tabOrder ? [tabOrder] : []), props);
       return out;
     }
     const tab = this.selectedTab();
@@ -1056,7 +1081,7 @@ class FormDesignView implements FormDesign {
     if (this.hasProp('SpecialEffect')) {
       out.push({ label: 'S&pecial Effect', submenu: ['Flat', 'Raised', 'Sunken', 'Etched', 'Shadowed', 'Chiseled'].map(l => ({ label: l, action: () => void this.setProp('SpecialEffect', l) })) });
     }
-    out.push({ separator: true }, tabOrder, props);
+    out.push({ separator: true }, ...(this.f.tabOrder ? [tabOrder] : []), props);
     return out;
   }
 
@@ -1086,7 +1111,7 @@ class FormDesignView implements FormDesign {
   private toolbar(): HTMLElement {
     const sep = () => h('span', { class: 'dbw-sep' });
     return h('div', { class: 'dbw-toolbar fd-toolbar' },
-      this.button(FD_ICONS.formView, 'Form View', () => this.formView()),
+      this.button(this.noun === 'Report' ? FD_ICONS.preview : FD_ICONS.formView, this.noun === 'Report' ? 'Print Preview' : 'Form View', () => this.formView()),
       this.button(ICONS.save, 'Save', async () => { await this.save(); }),
       sep(),
       this.button(FD_ICONS.cut, 'Cut', () => this.cut()),
@@ -1126,13 +1151,9 @@ class FormDesignView implements FormDesign {
   /** Build (...): for an event property that is selected in the sheet nothing else knows; opens the code. */
   private async build(): Promise<void> {
     const t = this.target();
-    if (t.kind === 'controls' && t.ids.length === 1) {
-      const c = byId(this.def, t.ids[0])!;
-      const ev = c.type === 'CommandButton' || c.type === 'Label' || c.type === 'Image' ? 'OnClick'
-        : ['TextBox', 'ComboBox', 'ListBox', 'CheckBox', 'OptionButton', 'ToggleButton', 'OptionGroup'].includes(c.type) ? 'AfterUpdate' : null;
-      if (ev) { await this.buildEvent({ name: ev, label: spaced(ev), tab: 'event', kind: 'event' }); return; }
-    }
-    if (t.kind === 'form') { await this.buildEvent({ name: 'OnLoad', label: 'On Load', tab: 'event', kind: 'event' }); return; }
+    if (t.kind === 'controls' && t.ids.length !== 1) { await this.viewCode(); return; }
+    const ev = this.f.defaultEvent(t, t.kind === 'controls' ? byId(this.def, t.ids[0])?.type : undefined);
+    if (ev) { await this.buildEvent({ name: ev, label: spaced(ev), tab: 'event', kind: 'event' }); return; }
     await this.viewCode();
   }
 
@@ -1150,13 +1171,14 @@ class FormDesignView implements FormDesign {
         { label: '&Delete', shortcut: 'Del', action: () => this.deleteSelection(), enabled: has },
         { separator: true },
         { label: 'Select &All', shortcut: 'Ctrl+A', action: () => this.selectAll() },
-        { label: 'Select &Form', action: () => this.selectForm() },
+        { label: `Select &${this.noun}`, action: () => this.selectForm() },
       ]],
       ['&View', () => [
         { label: '&Design View', checked: () => true, action: () => {} },
-        { label: '&Form View', action: () => this.fire(this.formView()) },
+        this.noun === 'Report' ? { label: 'Print Pre&view', action: () => this.fire(this.formView()) } : { label: '&Form View', action: () => this.fire(this.formView()) },
         { separator: true },
-        { label: 'Ta&b Order...', action: () => this.fire(this.tabOrder()) },
+        ...(this.f.tabOrder ? [{ label: 'Ta&b Order...', action: () => this.fire(this.tabOrder()) }] : []),
+        ...(this.o.viewItems ? this.o.viewItems(this) : []),
         { separator: true },
         { label: '&Code', shortcut: 'F7', action: () => this.fire(this.viewCode()) },
         { label: 'Field &List', checked: () => this.fieldList.wanted, action: () => this.fieldList.toggle() },
@@ -1166,8 +1188,7 @@ class FormDesignView implements FormDesign {
         { label: '&Ruler', checked: () => this.showRuler, action: () => { this.showRuler = !this.showRuler; this.render(); } },
         { label: '&Grid', checked: () => this.showGrid, action: () => { this.showGrid = !this.showGrid; this.render(); } },
         { separator: true },
-        { label: 'Pa&ge Header/Footer', checked: () => section(this.def, 'pageHeader').enabled, action: () => this.fire(this.toggleSections('page')) },
-        { label: 'Form &Header/Footer', checked: () => section(this.def, 'formHeader').enabled, action: () => this.fire(this.toggleSections('form')) },
+        ...this.f.sectionPairs.map(p => ({ label: p.label, checked: () => !!section(this.def, p.ids[0])?.enabled, action: () => this.fire(this.toggleSections(p.ids)) })),
       ]],
       ['F&ormat', () => [
         { label: '&Align', submenu: [
@@ -1211,7 +1232,7 @@ class FormDesignView implements FormDesign {
 
   private async formView(): Promise<void> {
     if (!this.o.formView || !this.o.formView('')) {
-      await messageBox98(this.doc, { prompt: 'Form view is not available yet.', title: APP, buttons: 64 });
+      await messageBox98(this.doc, { prompt: `${this.noun === 'Report' ? 'Print Preview' : 'Form view'} is not available yet.`, title: APP, buttons: 64 });
       return;
     }
     if ((this.dirty || !this.name) && !(await this.save())) return;
@@ -1224,7 +1245,7 @@ class FormDesignView implements FormDesign {
       if (!name) return false;
       const live = this.o.code?.live(name);
       if (live !== null && live !== undefined) this.def.code = live;
-      await this.o.api.save(name, serializeForm(this.def));
+      await this.o.api.save(name, this.f.serialize(this.def));
       this.o.code?.saved(name, this.def.code);
       this.name = name;
       this.dirtyFlag = false;
@@ -1240,14 +1261,14 @@ class FormDesignView implements FormDesign {
   /** Asks for the name of a new form until one is free (or cancelled: ''). */
   private async askName(): Promise<string> {
     const taken = await this.o.api.formNames();
-    let proposal = this.o.defaultName ?? nextName('Form', taken);
+    let proposal = this.o.defaultName ?? nextName(this.noun, taken);
     for (;;) {
-      const name = (await inputBox98(this.doc, { prompt: 'Form Name:', title: 'Save As', defaultText: proposal })).trim();
+      const name = (await inputBox98(this.doc, { prompt: `${this.noun} Name:`, title: 'Save As', defaultText: proposal })).trim();
       if (!name) return '';
       if (!validObjectName(name)) {
         await messageBox98(this.doc, { prompt: `'${name}' isn't a valid name. Names can't contain . ! \` [ ] or start with a space.`, title: APP, buttons: 48 });
       } else if ((await this.o.api.formNames()).some(n => n.toLowerCase() === name.toLowerCase())) {
-        await messageBox98(this.doc, { prompt: `A form named '${name}' already exists. Enter another name.`, title: APP, buttons: 48 });
+        await messageBox98(this.doc, { prompt: `A ${this.noun.toLowerCase()} named '${name}' already exists. Enter another name.`, title: APP, buttons: 48 });
       } else {
         return name;
       }
@@ -1269,7 +1290,7 @@ class FormDesignView implements FormDesign {
   async confirmClose(): Promise<boolean> {
     if (!this.dirty) return true;
     const a = await messageBox98(this.doc, {
-      prompt: `Do you want to save changes to the design of form '${this.name ?? this.o.defaultName ?? 'Form1'}'?`, title: APP, buttons: 3 + 48,
+      prompt: `Do you want to save changes to the design of ${this.noun.toLowerCase()} '${this.name ?? this.o.defaultName ?? `${this.noun}1`}'?`, title: APP, buttons: 3 + 48,
     });
     if (a === vbYes) return this.save();
     return a === vbNo;

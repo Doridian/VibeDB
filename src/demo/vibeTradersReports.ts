@@ -25,8 +25,31 @@ function productList(): ReportDef {
     sorts: [{ field: 'ProductName' }],
   });
   def.groups[0].keepTogether = 'whole';
+  def.props.HasModule = true;
+  def.props.events = { OnNoData: '[Event Procedure]' };
+  def.sections.find(s => s.id === 'detail')!.events = { OnFormat: '[Event Procedure]' };
+  def.code = PRODUCT_LIST_CODE;
   return def;
 }
+
+/** Product List's module: products running low print in red and bold; an empty list says so instead of printing. */
+const PRODUCT_LIST_CODE = `Option Compare Database
+Option Explicit
+
+Private Sub Report_NoData(Cancel As Integer)
+    MsgBox "There are no products to list.", vbInformation, "Product List"
+    Cancel = True
+End Sub
+
+Private Sub Detail_Format(Cancel As Integer, FormatCount As Integer)
+    ' products running low (10 or fewer in stock) stand out
+    Dim low As Boolean
+    low = Nz(Me!UnitsInStock, 0) <= 10
+    Me!UnitsInStock.ForeColor = IIf(low, vbRed, vbBlack)
+    Me!UnitsInStock.FontBold = low
+    Me!ProductName.ForeColor = IIf(low, vbRed, vbBlack)
+End Sub
+`;
 
 const SALES_SQL = `SELECT Customers.CompanyName, Orders.OrderID, Orders.OrderDate, CCur(Sum([Order Details Extended].ExtendedPrice)) AS OrderTotal
 FROM (Customers INNER JOIN Orders ON Customers.CustomerID = Orders.CustomerID) INNER JOIN [Order Details Extended] ON Orders.OrderID = [Order Details Extended].OrderID

@@ -235,8 +235,9 @@ export function serializeForm(f: FormDef): string {
   return JSON.stringify(f);
 }
 
-export function section(f: FormDef, kind: SectionKind): FormSection {
-  return f.sections.find(s => s.kind === kind)!;
+/** A section by kind, or by id for designs whose sections carry one (a report's `groupHeader0` ...). */
+export function section(f: FormDef, kind: SectionKind | string): FormSection {
+  return f.sections.find(s => ((s as { id?: string }).id ?? s.kind) === kind)!;
 }
 
 /** Controls of one section, back-to-front. */

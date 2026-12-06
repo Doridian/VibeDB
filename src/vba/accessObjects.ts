@@ -42,6 +42,14 @@ export interface ShellHooks {
   dataChanged?(): void;
   /** DoCmd.Quit / Application.Quit: closes the database (and the app). */
   quit(): void;
+  /** DoCmd.OpenReport: Print Preview, print at once ('normal') or Design; false when Open/NoData cancelled it. */
+  openReport?(name: string, view: 'preview' | 'normal' | 'design', opts: { where?: string; openArgs?: VBValue; windowMode?: number }): Promise<boolean>;
+  /** DoCmd.Close acReport. */
+  closeReport?(name: string): Promise<void>;
+  /** The reports open in Print Preview (Reports!), each with its Name. */
+  openReports?(): (VBObject & { readonly name: string })[];
+  /** DoCmd.OutputTo acOutputReport: the report as a PDF file. */
+  outputReport?(name: string, path: string): Promise<void>;
 }
 
 /** The running program as the global objects see it (AccessSession). */
@@ -98,6 +106,8 @@ export class DoCmdObject implements VBObject {
     switch (lc(name)) {
       case 'openform': return ['FormName', 'View', 'FilterName', 'WhereCondition', 'DataMode', 'WindowMode', 'OpenArgs'];
       case 'close': return ['ObjectType', 'ObjectName', 'Save'];
+      case 'openreport': return ['ReportName', 'View', 'FilterName', 'WhereCondition', 'WindowMode', 'OpenArgs'];
+      case 'outputto': return ['ObjectType', 'ObjectName', 'OutputFormat', 'OutputFile', 'AutoStart', 'TemplateFile', 'Encoding'];
       case 'gotorecord': return ['ObjectType', 'ObjectName', 'Record', 'Offset'];
       case 'findrecord': return ['FindWhat', 'Match', 'MatchCase', 'Search', 'SearchAsFormatted', 'OnlyCurrentField', 'FindFirst'];
       case 'applyfilter': return ['FilterName', 'WhereCondition'];
@@ -113,6 +123,8 @@ export class DoCmdObject implements VBObject {
     switch (lc(name)) {
       case 'openform': return wrap(this.openForm(a));
       case 'close': return wrap(this.close(a));
+      case 'openreport': return wrap(this.openReport(a));
+      case 'outputto': return wrap(this.outputTo(a));
       case 'openquery': return wrap(this.openQuery(str(a[0])));
       case 'opentable': {
         if (!app.shell) throw new VBRuntimeError(2046, 'The command or action \'OpenTable\' isn\'t available now.');
@@ -196,9 +208,39 @@ export class DoCmdObject implements VBObject {
     return Empty;
   }
 
+  private shellFor(what: string): ShellHooks {
+    const s = this.app.shell;
+    if (!s?.openReport) throw new VBRuntimeError(2046, `The command or action '${what}' isn't available now.`);
+    return s;
+  }
+
+  private async openReport(a: VBValue[]): Promise<VBValue> {
+    const name = str(a[0]);
+    if (!name) throw new VBRuntimeError(2497, 'The action or method requires a Report Name argument.');
+    const view = num(a[1], 0);
+    const where = str(a[3]);
+    const ok = await this.shellFor('OpenReport').openReport!(name, view === 1 ? 'design' : view === 0 ? 'normal' : 'preview', {
+      ...(where ? { where } : {}), ...(given(a[5]) ? { openArgs: plain(a[5]) } : {}), windowMode: num(a[4], 0),
+    });
+    if (!ok) throw new VBRuntimeError(2501, 'The OpenReport action was canceled.');
+    return Empty;
+  }
+
+  /** DoCmd.OutputTo acOutputReport, "Name", acFormatPDF, "file.pdf" (other objects and formats are not supported). */
+  private async outputTo(a: VBValue[]): Promise<VBValue> {
+    const s = this.shellFor('OutputTo');
+    const fmt = str(a[2]);
+    if (num(a[0], 3) !== 3 || !s.outputReport || (fmt && !/pdf/i.test(fmt))) throw new VBRuntimeError(2282, 'The formats that enable you to output data as a Microsoft Excel, rich-text format, MS-DOS text, or HTML file are missing; only reports as PDF are supported.');
+    const path = str(a[3]);
+    if (!path) throw new VBRuntimeError(2046, "The command or action 'OutputTo' needs an output file.");
+    await s.outputReport(str(a[1]), path);
+    return Empty;
+  }
+
   private async close(a: VBValue[]): Promise<VBValue> {
     const type = num(a[0], -1);
     const name = str(a[1]);
+    if (type === 3) { if (name) await this.app.shell?.closeReport?.(name); return Empty; }
     if (type !== -1 && type !== 2) return Empty;   // tables and queries: their windows are the user's
     const f = name ? this.app.openForms.find(x => lc(x.name) === lc(name) && !x.isClosed) : this.app.currentForm();
     if (!f) return Empty;   // closing a form that is not open does nothing
@@ -310,6 +352,35 @@ export class FormsObject implements VBObject {
   items(): VBObject[] { return this.list().map(f => f.obj); }
 }
 
+/** Reports: the reports open in Print Preview (Reports!Invoice, Reports("Invoice"), Reports(0), Reports.Count, For Each). */
+export class ReportsObject implements VBObject {
+  readonly vbTypeName = 'Reports';
+  readonly defaultMember = 'Item';
+  constructor(private readonly app: AccessApp) {}
+  private list() { return this.app.shell?.openReports?.() ?? []; }
+  private find(name: string): VBObject {
+    const r = this.list().find(x => lc(x.name) === lc(name));
+    if (!r) throw new VBRuntimeError(2451, `The report name '${name}' you entered is misspelled or refers to a report that isn't open or doesn't exist.`);
+    return r;
+  }
+  hasMember(name: string): boolean { return lc(name) === 'count' || lc(name) === 'item'; }
+  getMember(name: string, args: VBValue[]): VBValue {
+    if (lc(name) === 'count') return this.list().length;
+    if (lc(name) === 'item') {
+      if (!args.length) throw new VBRuntimeError(450);
+      const k = plain(args[0]);
+      if (typeof k === 'string') return this.find(k);
+      const r = this.list()[toNumber(k)];
+      if (!r) throw new VBRuntimeError(2457, 'The number you used to refer to the report is invalid.');
+      return r;
+    }
+    return this.find(name);
+  }
+  setMember(): void { throw new VBRuntimeError(438); }
+  callMethod(name: string, args: VBValue[]): VBValue { return this.getMember(name, args); }
+  items(): VBObject[] { return this.list(); }
+}
+
 /** Screen: ActiveForm, ActiveControl; the rest (MousePointer) is VibeBasic's Screen. */
 export class ScreenObject implements VBObject {
   readonly vbTypeName = 'Screen';
@@ -383,8 +454,16 @@ export class CurrentProjectObject implements VBObject {
         const c = new DaoCollection('AllModules', this.app.moduleNames().map(n => new AccessObjectObj(n, 5, () => true)), o => toStr(o.getMember('Name')));
         return args.length ? c.find(args[0]) : c;
       }
-      case 'allreports': case 'allmacros': {
-        const c = new DaoCollection<AccessObjectObj>(lc(name) === 'allreports' ? 'AllReports' : 'AllMacros', [], () => '');
+      case 'allreports': {
+        const vdb = this.app.jet().vdb;
+        return (vdb ? vdb.objects('report').then(os => os.map(o => o.name)) : Promise.resolve([] as string[])).then(names => {
+          const open = () => (this.app.shell?.openReports?.() ?? []).map(r => lc(r.name));
+          const c = new DaoCollection('AllReports', names.map(n => new AccessObjectObj(n, 3, () => open().includes(lc(n)))), o => toStr(o.getMember('Name')));
+          return args.length ? c.find(args[0]) : c;
+        }) as unknown as VBValue;
+      }
+      case 'allmacros': {
+        const c = new DaoCollection<AccessObjectObj>('AllMacros', [], () => '');
         return args.length ? c.find(args[0]) : c;
       }
     }
@@ -415,7 +494,7 @@ export class ApplicationObject implements VBObject {
       case 'name': return 'VibeDB';
       case 'version': return '9.0';
       case 'visible': case 'usercontrol': return true;
-      case 'reports': return new DaoCollection<VBObject>('Reports', [], () => '');
+      case 'reports': return new ReportsObject(this.app);
     }
     const g = this.globals(name);
     if (!g) return this.callMethod(name, args) as VBValue;

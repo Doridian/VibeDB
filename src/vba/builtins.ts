@@ -11,7 +11,7 @@ import { fieldKind, toVB } from '@vb/run/data/dbValues';
 import type { ModuleDef } from '@vb/model/types';
 import { prepareJet, type JetContext } from './dao';
 
-export const ACCESS_CONSTANTS: Record<string, number> = {
+export const ACCESS_CONSTANTS: Record<string, number | string> = {
   // object types
   acDefault: -1, acTable: 0, acQuery: 1, acForm: 2, acReport: 3, acMacro: 4, acModule: 5,
   // OpenForm views, data modes, window modes
@@ -33,7 +33,11 @@ export const ACCESS_CONSTANTS: Record<string, number> = {
   acSysCmdGetObjectState: 10, acObjStateOpen: 1, acObjStateDirty: 2, acObjStateNew: 4, acSysCmdAccessVer: 7,
   acSysCmdRuntime: 6, acSysCmdSetStatus: 4, acSysCmdClearStatus: 5,
   // Current view
-  acCurViewDesign: 0, acCurViewFormBrowse: 1, acCurViewDatasheet: 2,
+  acCurViewDesign: 0, acCurViewFormBrowse: 1, acCurViewDatasheet: 2, acCurViewPreview: 5,
+  // reports: sections, OutputTo
+  acDetail: 0, acHeader: 1, acFooter: 2, acPageHeader: 3, acPageFooter: 4, acGroupLevel1Header: 5, acGroupLevel1Footer: 6,
+  acGroupLevel2Header: 7, acGroupLevel2Footer: 8, acOutputTable: 0, acOutputQuery: 1, acOutputForm: 2, acOutputReport: 3, acOutputModule: 5,
+  acFormatPDF: "PDF Format (*.pdf)", acFormatRTF: "Rich Text Format (*.rtf)", acFormatTXT: "MS-DOS Text (*.txt)", acFormatHTML: "HTML (*.html)",
   // event responses
   acDataErrContinue: 0, acDataErrDisplay: 1, acDataErrAdded: 2,
   // DAO

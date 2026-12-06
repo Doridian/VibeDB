@@ -28,6 +28,7 @@ export const TOOLS: { tool: Tool; title: string; icon: string }[] = [
 ];
 
 export const FD_ICONS = {
+  preview: svg('<rect x="2.5" y="1.5" width="9" height="12" fill="#fff" stroke="#000"/><path d="M4 4h5M4 6h5M4 8h3" stroke="#808080"/><circle cx="10" cy="10" r="2.5" fill="#c0e0ff" stroke="#000" shape-rendering="auto"/><path d="M12 12l2.5 2.5" stroke="#000" stroke-width="1.5"/>'),
   window: svg('<rect x="1.5" y="1.5" width="13" height="13" fill="#c0c0c0" stroke="#000"/><rect x="2" y="2" width="12" height="2" fill="#000080"/><rect x="6.5" y="6.5" width="6" height="2" fill="#fff" stroke="#000"/><rect x="6.5" y="10.5" width="6" height="2" fill="#fff" stroke="#000"/><path d="M3 7.5h2M3 11.5h2" stroke="#000"/>'),
   formView: svg('<rect x="1.5" y="1.5" width="13" height="13" fill="#c0c0c0" stroke="#000"/><rect x="6.5" y="4.5" width="6" height="2" fill="#fff" stroke="#000"/><rect x="6.5" y="9.5" width="6" height="2" fill="#fff" stroke="#000"/><path d="M3 5.5h2M3 10.5h2" stroke="#000"/>'),
   fieldList: svg('<rect x="2.5" y="1.5" width="11" height="13" fill="#fff" stroke="#000"/><rect x="3" y="2" width="10" height="2" fill="#000080"/><path d="M4 6.5h8M4 9h8M4 11.5h8" stroke="#000"/>'),

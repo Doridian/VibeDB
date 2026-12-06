@@ -20,6 +20,8 @@ import { messageBox98 } from '@vb/ui98/dialogs';
 import type { MenuDef } from '@vb/ui98/menubar';
 import { nextName, type VdbFile } from '../db/vdbFile';
 import { formModuleName, parseForm, serializeForm } from '../forms/formModel';
+import { parseReport, reportModuleName, serializeReport } from '../reports/reportModel';
+import type { ReportEvents, ReportObject } from '../reports/reportObject';
 import { ensureEventProc, NEW_FORM_MODULE } from '../forms/design/eventProcs';
 import { AccessSession, type FormsContext } from './accessSession';
 import { prepareFormModule, type PreparedModule } from '../forms/run/formModule';
@@ -32,6 +34,9 @@ import { SchemaStore } from '../schema/schemaStore';
 export const NEW_MODULE_TEXT = 'Option Compare Database\nOption Explicit\n\n';
 
 const AUTOSAVE_MS = 3000;
+
+type ObjKind = 'form' | 'report';
+const moduleNameOf = (kind: ObjKind, name: string) => (kind === 'report' ? reportModuleName(name) : formModuleName(name));
 
 export interface Immediate { print(text: string, newline: boolean): void; show(): void; focus(): void }
 
@@ -48,6 +53,8 @@ export interface WorkspaceOptions {
   debug?: { localsHost: HTMLElement; watchHost: HTMLElement; showPane(name: 'locals' | 'watch'): void };
   /** A form's module was written into the form (an open Form Design window keeps that text). */
   onFormCode?: (formName: string, code: string) => void;
+  /** The same for a report's module and an open Report Design window. */
+  onReportCode?: (reportName: string, code: string) => void;
   /** What the main window does for programs (DoCmd.OpenTable, OpenQuery results, Quit). */
   shell?: ShellHooks;
 }
@@ -74,8 +81,9 @@ export class VbaWorkspace {
   private readonly env: CodeEnv;
   /** Debug.Print showed the Immediate window in this run already. */
   private printed = false;
-  /** Form modules (class modules `Form_<form>`, item id `form:<object id>`) opened in this session: item id → form name. */
-  private formModules = new Map<string, string>();
+  /** Form and report modules (class modules `Form_<form>` / `Report_<report>`, item id `form:<object id>` /
+   *  `report:<object id>`) opened in this session: item id → the object. */
+  private formModules = new Map<string, { kind: ObjKind; name: string }>();
 
   constructor(private readonly o: WorkspaceOptions) {
     this.env = { mdiHost: o.mdiHost, actions: this.actions };
@@ -100,8 +108,11 @@ export class VbaWorkspace {
         const forms = this.formsContext(vdb);
         const immediate = this.pendingImmediate ?? undefined;
         this.pendingImmediate = null;
+        const task = this.startTask ?? undefined;
+        this.startTask = null;
         return new AccessSession(this.withFormModules(p, forms.prepared), host, { ...cb, appName: vdb.name }, {
           dbPath: vdb.path, dbName: vdb.path, forms, ...(o.shell ? { shell: o.shell } : {}), ...(immediate ? { immediate } : {}),
+          ...(task ? { task } : {}),
         });
       },
     });
@@ -157,7 +168,7 @@ export class VbaWorkspace {
     for (const m of this.ide.project.modules) {
       if (this.saved.get(m.id) === m.code) continue;
       const form = this.formModules.get(m.id);
-      if (form !== undefined) await this.writeFormCode(vdb, form, m.code);
+      if (form !== undefined) await this.writeObjectCode(vdb, form.kind, form.name, m.code);
       else await vdb.saveObject('module', m.name, m.code);
       this.saved.set(m.id, m.code);
     }
@@ -165,20 +176,28 @@ export class VbaWorkspace {
 
   // -- form modules ------------------------------------------------------------------------------------------------
 
-  /** Puts a form module's text into the stored form (read-modify-write: the rest of the design stays as stored). */
-  private async writeFormCode(vdb: VdbFile, formName: string, code: string): Promise<void> {
-    const obj = await vdb.getObject('form', formName);
+  /** Puts a form or report module's text into the stored object (read-modify-write: the rest of the design stays as stored). */
+  private async writeObjectCode(vdb: VdbFile, kind: ObjKind, name: string, code: string): Promise<void> {
+    const obj = await vdb.getObject(kind, name);
     if (!obj) return;
+    if (kind === 'report') {
+      const r = parseReport(obj.data);
+      r.code = code;
+      if (code.trim()) r.props.HasModule = true;
+      await vdb.saveObject('report', name, serializeReport(r));
+      this.o.onReportCode?.(name, code);
+      return;
+    }
     const f = parseForm(obj.data);
     f.code = code;
     if (code.trim()) f.props.HasModule = true;
-    await vdb.saveObject('form', formName, serializeForm(f));
-    this.o.onFormCode?.(formName, code);
+    await vdb.saveObject('form', name, serializeForm(f));
+    this.o.onFormCode?.(name, code);
   }
 
-  private formModuleId(formName: string): string | undefined {
+  private formModuleId(formName: string, kind: ObjKind = 'form'): string | undefined {
     const l = formName.toLowerCase();
-    for (const [id, n] of this.formModules) if (n.toLowerCase() === l) return id;
+    for (const [id, n] of this.formModules) if (n.kind === kind && n.name.toLowerCase() === l) return id;
     return undefined;
   }
 
@@ -187,16 +206,16 @@ export class VbaWorkspace {
    * yet (the designer's copy). With `proc`, the handler `Private Sub <name>(<params>)` is made when missing and the
    * cursor goes into it.
    */
-  async openFormModule(formName: string, code: string, proc?: { name: string; params: string }): Promise<void> {
+  async openFormModule(formName: string, code: string, proc?: { name: string; params: string }, kind: ObjKind = 'form'): Promise<void> {
     const vdb = this.requireDb();
-    let id = this.formModuleId(formName);
+    let id = this.formModuleId(formName, kind);
     if (!id) {
-      const obj = await vdb.getObject('form', formName);
-      if (!obj) throw new Error(`The form '${formName}' does not exist.`);
-      id = `form:${obj.id}`;
+      const obj = await vdb.getObject(kind, formName);
+      if (!obj) throw new Error(`The ${kind} '${formName}' does not exist.`);
+      id = `${kind}:${obj.id}`;
       const text = code.trim() ? code : NEW_FORM_MODULE;
-      this.ide.project.modules.push({ id, name: formModuleName(formName), code: text, kind: 'class' });
-      this.formModules.set(id, formName);
+      this.ide.project.modules.push({ id, name: moduleNameOf(kind, formName), code: text, kind: 'class' });
+      this.formModules.set(id, { kind, name: formName });
       this.saved.set(id, code);
       this.ide.emit('project');
     }
@@ -216,31 +235,31 @@ export class VbaWorkspace {
   }
 
   /** The text of a form's module as its code window has it, or null when it was not opened. */
-  formModuleCode(formName: string): string | null {
-    const id = this.formModuleId(formName);
+  formModuleCode(formName: string, kind: ObjKind = 'form'): string | null {
+    const id = this.formModuleId(formName, kind);
     return id ? this.ide.project.modules.find(m => m.id === id)?.code ?? null : null;
   }
 
   /** The form was saved (by its designer) with this module text. */
-  formModuleSaved(formName: string, code: string): void {
-    const id = this.formModuleId(formName);
+  formModuleSaved(formName: string, code: string, kind: ObjKind = 'form'): void {
+    const id = this.formModuleId(formName, kind);
     if (id) this.saved.set(id, code);
   }
 
   /** The form was renamed: its module becomes Form_<to>. */
-  renameFormModule(from: string, to: string): void {
-    const id = this.formModuleId(from);
+  renameFormModule(from: string, to: string, kind: ObjKind = 'form'): void {
+    const id = this.formModuleId(from, kind);
     if (!id) return;
-    this.formModules.set(id, to);
+    this.formModules.set(id, { kind, name: to });
     const m = this.ide.project.modules.find(x => x.id === id);
-    if (m) m.name = formModuleName(to);
-    getCodeWindow(this.ide, id)?.win.setTitle(`${this.vdb?.name ?? ''} - ${formModuleName(to)} (Code)`);
+    if (m) m.name = moduleNameOf(kind, to);
+    getCodeWindow(this.ide, id)?.win.setTitle(`${this.vdb?.name ?? ''} - ${moduleNameOf(kind, to)} (Code)`);
     this.ide.emit('project');
   }
 
   /** The form was deleted: its module's window closes and the module goes. */
-  closeFormModule(formName: string): void {
-    const id = this.formModuleId(formName);
+  closeFormModule(formName: string, kind: ObjKind = 'form'): void {
+    const id = this.formModuleId(formName, kind);
     if (!id) return;
     getCodeWindow(this.ide, id)?.win.close();
     this.ide.project.modules = this.ide.project.modules.filter(m => m.id !== id);
@@ -345,6 +364,45 @@ export class VbaWorkspace {
         if (m.source.trim() || m.calcName) this.preparedForms.set(o.name.toLowerCase(), m);
       } catch { /* a form that cannot be read opens with an error later */ }
     }
+    // report modules run as form modules too (their Me is the report: AccessSession.reportOfModule)
+    for (const o of await vdb.objects('report')) {
+      try {
+        const def = parseReport(o.data);
+        const source = this.formModuleCode(o.name, 'report') ?? def.code;
+        if (source.trim()) this.preparedForms.set(`report:${o.name.toLowerCase()}`, { name: reportModuleName(o.name), source, calcName: '', calcSource: '', calcs: new Map() });
+      } catch { /* a report that cannot be read fails when it opens */ }
+    }
+  }
+
+  private startTask: ((s: AccessSession) => Promise<void>) | null = null;
+
+  /**
+   * Runs `body` with the events of report `rep` in the program: the running one, or one started for it (with every
+   * form's and report's module) that keeps running while the report is open. A report without event procedures, or one
+   * opened in break mode, runs no code.
+   */
+  async withReport(rep: ReportObject, body: (ev: ReportEvents | null) => Promise<boolean>): Promise<boolean> {
+    const vdb = this.requireDb();
+    const code = this.formModuleCode(rep.name, 'report') ?? rep.def.code;
+    if (this.ide.mode === 'break' || !/^\s*(Private\s+|Public\s+)?Sub\b/im.test(code)) return body(null);   // no event procedures
+    const s = this.currentSession;
+    if (this.ide.mode === 'run' && s && !s.ended) return body(s.reportEvents(rep));
+    await this.flush().catch(e => this.o.onError?.(e));
+    await this.loadFormModules(vdb);
+    this.printed = false;
+    let result: { ok: boolean } | { err: unknown } | null = null;
+    this.startTask = async ses => {
+      try { result = { ok: await body(ses.reportEvents(rep)) }; } catch (e) { result = { err: e }; }
+    };
+    try {
+      await this.run.start(false);
+    } finally {
+      this.startTask = null;
+    }
+    const r = result as { ok: boolean } | { err: unknown } | null;
+    if (!r) return false;
+    if ('err' in r) throw r.err;
+    return r.ok;
   }
 
   /**

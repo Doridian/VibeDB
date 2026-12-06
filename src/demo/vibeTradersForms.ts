@@ -201,6 +201,7 @@ function mainMenuForm(): FormDef {
   buttons.forEach(([n, c], i) => b.add('CommandButton', n, 'detail', 360, 180 + i * 520, 2200, 400, { Caption: c }));
   b.add('Label', 'lblInfo', 'detail', 2800, 200, 1900, 1800, { Caption: '' });
   b.add('CommandButton', 'cmdClose', 'detail', 360, 2340, 2200, 400, { Caption: 'C&lose' });
+  b.add('CommandButton', 'cmdProductList', 'detail', 2800, 2340, 1700, 400, { Caption: 'Product &List' });
   return b.code(`Option Compare Database
 Option Explicit
 
@@ -224,6 +225,10 @@ End Sub
 
 Private Sub cmdNewOrder_Click()
     DoCmd.OpenForm "Orders", , , , acFormAdd
+End Sub
+
+Private Sub cmdProductList_Click()
+    DoCmd.OpenReport "Product List", acViewPreview
 End Sub
 
 Private Sub cmdClose_Click()

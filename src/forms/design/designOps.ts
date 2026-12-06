@@ -5,7 +5,7 @@
 import type { DataType, LookupProps } from '../../schema/types';
 import {
   DEFAULT_SIZE, newForm, nextControlName, section, type FormControl, type FormControlType, type FormDef, type FormPropValue,
-  type SectionKind,
+
 } from '../formModel';
 
 /** The snap grid (twips): 24 per inch, the classic default. */
@@ -28,6 +28,9 @@ export interface DesignField {
   format?: string;
   lookup?: LookupProps;
 }
+
+/** A section id (a form's SectionKind, a report's 'groupHeader0' ...). */
+type SectionKind = string;
 
 export const snap = (v: number, grid = GRID): number => Math.round(v / grid) * grid;
 
@@ -85,7 +88,7 @@ export interface NewControlOptions {
  */
 export function addControl(def: FormDef, type: FormControlType, kind: SectionKind, r: Rect, o: NewControlOptions = {}): FormControl[] {
   const c: FormControl = {
-    id: newId(def), name: controlName(def, type, o.field), type, section: kind, parentId: null,
+    id: newId(def), name: controlName(def, type, o.field), type, section: kind as FormControl['section'], parentId: null,
     left: Math.max(0, r.left), top: Math.max(0, r.top), width: Math.max(0, r.width), height: Math.max(0, r.height),
     props: { ...(o.props ?? {}) },
   };
@@ -108,7 +111,7 @@ export function addControl(def: FormDef, type: FormControlType, kind: SectionKin
       if (left < 0) { c.left += -left; left = 0; }
     }
     const label: FormControl = {
-      id: newId(def), name: nextControlName(def, 'Label'), type: 'Label', section: kind, parentId: null,
+      id: newId(def), name: nextControlName(def, 'Label'), type: 'Label', section: kind as FormControl['section'], parentId: null,
       left, top, width: lw, height: lh, props: { Caption: caption }, attachedTo: c.id,
     };
     if (type === 'OptionGroup') label.props['BackStyle'] = 'normal';
@@ -209,7 +212,7 @@ export function moveControls(def: FormDef, ids: string[], dx: number, dy: number
   for (const c of cs) {
     c.left += dx;
     c.top += dy;
-    if (kind) c.section = kind;
+    if (kind) c.section = kind as FormControl['section'];
   }
 }
 
@@ -333,7 +336,7 @@ export function pasteControls(def: FormDef, clip: ControlClip, kind: SectionKind
     ids.set(src.id, c.id);
     // a bound control keeps its field name only while it is free
     c.name = nameFree(def, src.name) ? src.name : nextControlName(def, c.type);
-    c.section = kind;
+    c.section = kind as FormControl['section'];
     c.left = Math.max(0, c.left + dx);
     c.top = Math.max(0, c.top + dy);
     def.controls.push(c);

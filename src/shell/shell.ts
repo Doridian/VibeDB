@@ -96,6 +96,7 @@ export class Shell {
       onError: e => void this.showError(e),
       debug: { localsHost: this.layout.localsHost, watchHost: this.layout.watchHost, showPane: n => this.layout.setPaneVisible(n, true) },
       onFormCode: (form, code) => this.forms.codeChanged(form, code),
+      onReportCode: (report, code) => this.reports.codeChanged(report, code),
       shell: {
         openTable: name => this.open('table', name),
         showResults: (title, sql, params, columns) => this.queryUi().showResults(title, sql, params, columns),
@@ -103,6 +104,10 @@ export class Shell {
         dataChanged: () => { for (const d of this.tableWindows.values()) void d.refresh().catch(e => this.showError(e)); },
         quit: () => void this.exit(),
         showDatabaseWindow: () => this.showDatabaseWindow(),
+        openReport: (name, view, o) => this.reports.openReport(name, view, o.where, o),
+        closeReport: async name => this.reports.closeReport(name),
+        openReports: () => this.reports.openReports(),
+        outputReport: (name, path) => this.reports.outputPdf(name, path),
       },
     });
     this.forms = new FormDesigns({
@@ -121,6 +126,15 @@ export class Shell {
       offset: () => this.tableWindows.size + this.designWindows.size + this.queryDesigns.size + this.forms.windows.length + this.reports.windows,
       reportsChanged: () => this.showDatabaseWindowCategory('report'),
       showError: e => void this.showError(e),
+      code: {
+        open: (report, code, proc) => { void this.workspace.openFormModule(report, code, proc, 'report').catch(e => this.showError(e)); },
+        live: report => this.workspace.formModuleCode(report, 'report'),
+        saved: (report, code) => this.workspace.formModuleSaved(report, code, 'report'),
+      },
+      queryBuilder: sql => this.queryBuilder(sql),
+      openQuery: name => void this.openQueryDesign(name),
+      // a report with event procedures runs them in the program (started for it when none runs)
+      withCode: (rep, body) => this.workspace.withReport(rep, body),
     });
     // with no program running, a line starts one (CurrentDb, DoCmd, DLookup and the modules' functions work)
     this.immediate = createImmediateWindow(this.layout.immediateHost, () => this.workspace.immediateTarget() as RunSession | null, () => this.workspace.ide.project,
@@ -435,6 +449,7 @@ export class Shell {
   async closeDatabase(): Promise<boolean> {
     if (!this.vdb) return true;
     if (!(await this.forms.confirmClose())) return false;
+    if (!(await this.reports.confirmClose())) return false;
     const vdb = this.vdb;
     await this.workspace.unload();
     for (const d of this.tableWindows.values()) d.win.close();
@@ -802,7 +817,7 @@ export class Shell {
       return;
     }
     if (cat === 'form') this.forms.removed(name);
-    if (cat === 'report') this.reports.removed(name);
+    if (cat === 'report') { this.reports.removed(name); this.workspace.closeFormModule(name, 'report'); }
     await this.vdb.deleteObject(cat, name);
   }
 
@@ -824,7 +839,7 @@ export class Shell {
     if (cat === 'form') await this.workspace.flush();
     await this.vdb.renameObject(cat, from, to);
     if (cat === 'form') this.forms.renamed(from, to);
-    if (cat === 'report') this.reports.renamed(from, to);
+    if (cat === 'report') { this.reports.renamed(from, to); this.workspace.renameFormModule(from, to, 'report'); }
   }
 
   /** File > Get External Data / Export (src/importExport): what they add shows up in the Database Window. */

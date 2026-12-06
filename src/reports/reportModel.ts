@@ -241,3 +241,62 @@ export function printableWidth(p: PageSetup): number {
   const w = p.orientation === 'landscape' ? paper.height : paper.width;
   return w - p.marginLeft - p.marginRight;
 }
+
+/** A row of the Sorting and Grouping dialog: the level, and the index it had before (its sections move with it). */
+export interface GroupingRow { group: GroupLevel; from?: number }
+
+/** The old section id → new section id of each kept level's header and footer. */
+function groupRemap(rows: readonly GroupingRow[]): Map<string, string> {
+  const remap = new Map<string, string>();
+  rows.forEach((r, i) => {
+    if (r.from === undefined) return;
+    remap.set(groupHeaderId(r.from), groupHeaderId(i));
+    remap.set(groupFooterId(r.from), groupFooterId(i));
+  });
+  return remap;
+}
+
+/** How many controls applying `rows` would delete (levels removed, group headers/footers turned off). */
+export function groupingLosses(def: ReportDef, rows: readonly GroupingRow[]): number {
+  const remap = groupRemap(rows);
+  return def.controls.filter(c => {
+    if (!/^group(Header|Footer)\d+$/.test(c.section)) return false;
+    const to = remap.get(c.section);
+    if (!to) return true;
+    const m = /^group(Header|Footer)(\d+)$/.exec(to)!;
+    const g = rows[Number(m[2])].group;
+    return m[1] === 'Header' ? !g.groupHeader : !g.groupFooter;
+  }).length;
+}
+
+/**
+ * Applies the Sorting and Grouping dialog: `rows` are the levels in their new order. Kept levels take their sections
+ * (and controls) along; sections of removed levels, and headers/footers turned off, go with their controls.
+ */
+export function applyGrouping(def: ReportDef, rows: readonly GroupingRow[]): void {
+  const remap = groupRemap(rows);
+  const old = new Map(def.sections.map(s => [s.id, s]));
+  def.controls = def.controls.filter(c => {
+    if (!/^group(Header|Footer)\d+$/.test(c.section)) return true;
+    const to = remap.get(c.section);
+    if (!to) return false;
+    c.section = to;
+    return true;
+  });
+  const moved = new Map<string, ReportSection>();
+  for (const [from, to] of remap) {
+    const s = old.get(from);
+    if (s) moved.set(to, { ...s, id: to, level: Number(/\d+$/.exec(to)![0]) });
+  }
+  def.groups = rows.map(r => ({ ...r.group }));
+  def.sections = sectionOrder(def.groups).map(id => {
+    const m = /^group(Header|Footer)(\d+)$/.exec(id);
+    if (!m) return old.get(id) ?? defaultReportSection(id);
+    const s = moved.get(id) ?? defaultReportSection(id);
+    const g = def.groups[Number(m[2])];
+    s.enabled = m[1] === 'Header' ? g.groupHeader : g.groupFooter;
+    return s;
+  });
+  const off = new Set(def.sections.filter(s => !s.enabled && (s.kind === 'groupHeader' || s.kind === 'groupFooter')).map(s => s.id));
+  def.controls = def.controls.filter(c => !off.has(c.section));
+}

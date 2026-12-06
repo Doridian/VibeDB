@@ -18,9 +18,10 @@ import { parseForm, type FormDef } from '../forms/formModel';
 import { FormRuntime, type FormEnv, type OpenFormOptions } from '../forms/run/formRuntime';
 import { CALC_PREFIX, type PreparedModule } from '../forms/run/formModule';
 import { DaoDatabase, type JetContext } from './dao';
+import { ReportEvents, type ReportObject } from '../reports/reportObject';
 import { builtinsModule, HOST_OBJECT } from './builtins';
 import {
-  ApplicationObject, CurrentProjectObject, DoCmdObject, FormsObject, HostObject, ScreenObject, type AccessApp, type ShellHooks,
+  ApplicationObject, CurrentProjectObject, DoCmdObject, FormsObject, HostObject, ReportsObject, ScreenObject, type AccessApp, type ShellHooks,
 } from './accessObjects';
 
 /** The database a program runs against. */
@@ -35,6 +36,8 @@ export interface AccessContext {
   shell?: ShellHooks;
   /** Run this Immediate window line when the program starts (instead of a procedure or form); `done` gets its output. */
   immediate?: { line: string; done(result: string): void };
+  /** Run this when the program starts (instead of a procedure or form); the program keeps running meanwhile. */
+  task?: (s: AccessSession) => Promise<void>;
 }
 
 /** What the session needs to open the database's forms. */
@@ -114,6 +117,7 @@ export class AccessSession extends RunSession implements AccessApp {
       case 'currentdb': return this.currentDb();
       case 'docmd': o = new DoCmdObject(this); break;
       case 'forms': o = new FormsObject(this); break;
+      case 'reports': o = new ReportsObject(this); break;
       case 'screen': o = new ScreenObject(this); break;
       case 'currentproject': o = new CurrentProjectObject(this); break;
       case 'application': o = new ApplicationObject(this, n => this.global(n)); break;
@@ -124,6 +128,12 @@ export class AccessSession extends RunSession implements AccessApp {
   }
 
   override resolveName(moduleName: string, name: string): VBObject | undefined {
+    const rep = this.reportOfModule(moduleName);
+    if (rep) {
+      if (name.toLowerCase() === 'me') return rep;
+      const c = rep.ctl(name);
+      if (c) return c;
+    }
     const form = this.formOfModule(moduleName);
     if (form) {
       if (name.toLowerCase() === 'me') return form.obj;
@@ -146,6 +156,38 @@ export class AccessSession extends RunSession implements AccessApp {
   }
   /** Every open form, subforms too (in the order they opened). */
   private allOpen: FormRuntime[] = [];
+
+  /** Reports whose event code runs in this program (open, or being laid out). */
+  readonly openReports: ReportObject[] = [];
+  private runningReports: ReportObject[] = [];
+  /** Work the program was started for (a report opened from the Database Window); it keeps running meanwhile. */
+  private holds = 0;
+
+  private reportOfModule(moduleName: string): ReportObject | undefined {
+    const l = moduleName.toLowerCase();
+    for (let i = this.runningReports.length - 1; i >= 0; i--) if (this.runningReports[i].moduleName.toLowerCase() === l) return this.runningReports[i];
+    for (let i = this.openReports.length - 1; i >= 0; i--) if (this.openReports[i].moduleName.toLowerCase() === l) return this.openReports[i];
+    return undefined;
+  }
+
+  /** The events of report `rep` in this program; the program keeps running until `done` (the report closed). */
+  reportEvents(rep: ReportObject): ReportEvents {
+    this.openReports.push(rep);
+    let gone = false;
+    return new ReportEvents(rep,
+      async (proc, args) => {
+        this.runningReports.push(rep);
+        try { await this.fire(rep.moduleName, proc, args); } finally { this.runningReports.splice(this.runningReports.lastIndexOf(rep), 1); }
+      },
+      proc => !this.ended && this.program.hasProcedure(rep.moduleName, proc),
+      () => {
+        if (gone) return;
+        gone = true;
+        const i = this.openReports.indexOf(rep);
+        if (i >= 0) this.openReports.splice(i, 1);
+        this.maybeEnd();
+      });
+  }
 
   /** DoCmd.CancelEvent: the innermost running event that can be cancelled (error 2046 when there is none). */
   cancelEvent(): void {
@@ -252,7 +294,13 @@ export class AccessSession extends RunSession implements AccessApp {
     for (const f of [...this.openForms].reverse()) await f.close(true).catch(() => f.dispose());
   }
 
-  protected override keepsRunning(): boolean { return this.openForms.length > 0; }
+  /** An Immediate window line: the program does not end under it (a report it opens may close again at once). */
+  override async immediate(text: string): Promise<string> {
+    this.holds++;
+    try { return await super.immediate(text); } finally { this.holds--; if (!this.holds) this.maybeEnd(); }
+  }
+
+  protected override keepsRunning(): boolean { return this.openForms.length > 0 || this.openReports.length > 0 || this.holds > 0; }
 
   override async start(): Promise<void> {
     const imm = this.ctx.immediate;
@@ -260,6 +308,13 @@ export class AccessSession extends RunSession implements AccessApp {
       let out = '';
       try { out = await this.immediate(imm.line); } catch (e) { out = `Error: ${e instanceof Error ? e.message : String(e)}`; }
       imm.done(out);
+      this.maybeEnd();
+      return;
+    }
+    const task = this.ctx.task;
+    if (task) {
+      this.holds++;
+      try { await task(this); } catch (e) { this.ctx.forms?.error(e); } finally { this.holds--; }
       this.maybeEnd();
       return;
     }
