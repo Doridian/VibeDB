@@ -30,7 +30,7 @@ rusqlite = { version = "0.43", features = ["bundled", "column_decltype", "functi
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serialport = { version = "4.10", default-features = false }
 libc = "0.2"
-if-addrs = "0.15"
+if-addrs = "0.16"
 
 # Clipboard off macOS (macOS keeps pbcopy / pbpaste). No image support: only text is used.
 [target.'cfg(not(target_os = "macos"))'.dependencies]
